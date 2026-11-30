@@ -2915,23 +2915,35 @@ def _up(team, run, case, role, harness, names, *, settle_team=True):
             run.row(case, name, role, harness, "not_run", f"case {case} {name}", observed=out[-BOUND:],
                     reason=f"up exited {code}")
         return False
+    after_up = time.monotonic()
     if settle_team and not team.until(lambda: team.state(team.operator) in READY, 120):
         for name in names:
             run.row(case, name, role, harness, "not_run", f"case {case} {name}", reason="the operator never idled")
         return False
-    waiting = [name for name in team.members                 # members past their startup before any case sends
-               if not team.until(lambda: team.member(name) and team.state(team.member(name)) in READY, 180)]
+    waiting, member_waits = [], {}
+    for name in team.members:                             # members past startup before any case sends
+        started = time.monotonic()
+        ready = bool(team.until(lambda: (term := team.member(name)) and team.state(term) in READY, 180))
+        elapsed = time.monotonic()
+        term = team.member(name)
+        record = team.get(term) if term else {}
+        member_waits[name] = {"ready_within_wait": ready, "wait_s": round(elapsed - started, 3),
+                              "after_up_s": round(elapsed - after_up, 3),
+                              "state_at_sample": (record.get("status") or {}).get("state"),
+                              "turn_at_sample": record.get("turn")}
+        if not ready:
+            waiting.append(name)
     # A recipient-only trial checks the member's ready state. An unrelated operator's turn on a ready report
     # can run for minutes and says nothing about that delivery.
     quiet = _team_quiet(team, hold=8, timeout=600) if settle_team else None
-    team.ready_states = {"operator": team.state(team.operator), "quiet_after_up": quiet,
+    team.ready_states = {"operator": team.state(team.operator), "quiet_after_up": quiet, "member_waits": member_waits,
                          **{name: team.state(team.member(name)) for name in team.members if team.member(name)}}
     if settle_team and quiet is None:
         waiting = waiting or ["the team (not quiet for 8 s within 600 s)"]
     if waiting:
         for name in names:
             run.row(case, name, role, harness, "not_run", f"case {case} {name}",
-                    reason=f"never idle after up: {', '.join(waiting)}")
+                    reason=f"never idle after up: {', '.join(waiting)}", proof={"ready_after_up": team.ready_states})
         return False
     return True
 
@@ -5724,6 +5736,7 @@ def case_15(run, role, harness, adapter_class):
         _, inbox = team.call("inbox", "--for", "reviewer", "20")
         closed = missing not in status and f"Reply no longer requested from reviewer for #{question}." in inbox
         proof = {"peer": peer, "question": question, "deliveries": outcomes, "answers": answer_ids(),
+                 "ready_after_up": team.ready_states,
                  "seen": prompt, "note": note["id"] if note else None, "quiet_delivered": note_delivered,
                  "quiet_only_missing_reviewer": bool(note and wrong not in note["text"]), "waive_exit": code,
                  "keeper_restart": restart, "closed_after_restart": closed}
@@ -5834,6 +5847,7 @@ def case_16(run, role, harness, adapter_class):
         run.row(16, subcase, role, harness, "pass" if ok else "fail",
                 "one waking message indexes both updates after restart, and the recipient reads their full contents",
                 proof={"peer": peer, "updates": updates, "wake": wake, "keeper_restart": restart,
+                       "ready_after_up": team.ready_states,
                        "before_turn": before["turn"], "pre_wake_turn": before_wake["turn"], "after_turn": after["turn"],
                        "absent": absent,
                        "queued": queued, "inbox_proved": inbox_proved, "input_seen": seen, "exact_input": bool(exact),
