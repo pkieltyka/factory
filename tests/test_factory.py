@@ -6193,6 +6193,101 @@ class LogOutcomeTests(unittest.TestCase):
             for rec in records:
                 f.write((json.dumps({"at": "2026-11-26T17:00:01Z", **rec}) + "\n").encode())
 
+    # replacement (#243, qa1_b_replace_cancel.md §3.1-3.2)
+
+    def test_replaces_shape_rejected(self):
+        self.log.add("pm", ["operator"], "x")
+        for bad in ([], [0], [-1], ["1"], [1.0], [True], "1", {"1": 1}):
+            with self.subTest(replaces=bad), self.assertRaises(ValueError):
+                self.log.add("pm", ["operator"], "y", replaces=bad)
+        self.raw({"t": "msg", "id": 2, "from": "pm", "to": ["operator"], "kind": "say", "text": "z",
+                  "replaces": [1, 1]})
+        with self.assertRaises(factory.LogDamage) as raised:
+            self.log.read()
+        self.assertIn("replaces", raised.exception.reason)
+
+    def test_repeated_number_stored_once(self):
+        self.log.add("pm", ["operator"], "x")
+        self.log.add("pm", ["operator"], "y", replaces=[1, 1, 1])
+        self.assertEqual(self.box().msgs[2]["replaces"], [1])
+
+    def test_replaces_unknown_or_later_number_ignored_on_replay(self):
+        self.log.add("pm", ["operator"], "x")
+        self.log.add("pm", ["operator"], "y", replaces=[7])        # not a message yet
+        self.log.add("pm", ["operator"], "z", replaces=[2, 3])     # 3 is itself
+        for text in ("four", "five", "six", "seven"):
+            self.log.add("pm", ["operator"], text)                  # 7 now exists, after 2 named it
+        box = self.box()                                            # replays without damage
+        self.assertIsNone(box.replaced_by(7, "operator"))
+        self.assertIsNone(box.replaced_by(3, "operator"))
+        self.assertEqual(box.replaced_by(2, "operator"), 3)
+
+    def test_replaced_by_only_for_shared_recipients(self):
+        self.log.add("pm", ["operator", "lead-dev"], "a")
+        self.log.add("pm", ["lead-dev", "reviewer"], "b", replaces=[1])
+        box = self.box()
+        self.assertEqual(box.replaced_by(1, "lead-dev"), 2)
+        self.assertIsNone(box.replaced_by(1, "operator"))
+        self.assertIsNone(box.replaced_by(2, "reviewer"))
+
+    def test_newest_replacement_wins(self):
+        self.log.add("pm", ["lead-dev"], "a")
+        self.log.add("pm", ["lead-dev"], "b", replaces=[1])
+        self.log.add("pm", ["lead-dev"], "c", replaces=[1, 2])
+        box = self.box()
+        self.assertEqual((box.replaced_by(1, "lead-dev"), box.replaced_by(2, "lead-dev")), (3, 3))
+
+    def test_only_a_say_is_replaced_on_replay(self):
+        self.log.add("operator", ["lead-dev"], "brief", kind="brief")
+        self.log.add("factory", ["operator"], "note", kind="note", meta={"what": "quiet"})
+        self.log.add("operator", ["lead-dev"], "x", replaces=[1])
+        self.log.add("pm", ["operator"], "y", replaces=[2])
+        box = self.box()
+        self.assertIsNone(box.replaced_by(1, "lead-dev"))
+        self.assertIsNone(box.replaced_by(2, "operator"))
+
+    def test_claim_refused_for_replaced_copy(self):
+        self.log.add("pm", ["lead-dev"], "a")
+        stale = self.box()                                          # read before the replacement
+        self.log.add("pm", ["lead-dev"], "b", replaces=[1])
+        self.assertFalse(self.log.out(stale, 1, "lead-dev", "sending", term="t1"))
+        self.assertEqual(self.box().outcome(1, "lead-dev"), {"o": "queued", "why": "waiting"})
+        self.assertTrue(self.log.out(stale, 1, "lead-dev", "dropped", why="replaced by message 2"))
+        self.assertTrue(self.log.out(stale, 2, "lead-dev", "sending", term="t1"))
+
+    def test_claim_before_replace_stays_in_flight(self):
+        self.log.add("pm", ["lead-dev"], "a")
+        box = self.box()
+        self.assertTrue(self.log.out(box, 1, "lead-dev", "sending", term="t1"))
+        self.log.add("pm", ["lead-dev"], "b", replaces=[1])
+        self.assertTrue(self.log.out(box, 1, "lead-dev", "delivered", term="t1", started=True, turn=1))
+        self.assertEqual(self.box().outcome(1, "lead-dev")["o"], "delivered")
+        # back to queued after a refusal: the copy is never claimed again
+        self.log.add("pm", ["reviewer"], "c")
+        self.assertTrue(self.log.out(box, 3, "reviewer", "sending", term="t2"))
+        self.log.add("pm", ["reviewer"], "d", replaces=[3])
+        self.assertTrue(self.log.out(box, 3, "reviewer", "queued", why="busy"))
+        self.assertFalse(self.log.out(box, 3, "reviewer", "sending", term="t2"))
+
+    def test_add_guard_runs_on_the_refreshed_log(self):
+        self.log.add("pm", ["lead-dev"], "a")
+        box = self.box()
+        self.log.add("reviewer", ["lead-dev"], "appended after the caller's read")
+        seen = []
+
+        def check(fresh):
+            seen.append(sorted(fresh.msgs))
+            return "message 2 was sent by reviewer" if 2 in fresh.msgs else None
+
+        before = self.log.path.read_bytes()
+        with self.assertRaises(ValueError) as raised:
+            self.log.add("pm", ["lead-dev"], "b", replaces=[2], guard=(box, check))
+        self.assertEqual(str(raised.exception), "message 2 was sent by reviewer")
+        self.assertEqual(seen, [[1, 2]])
+        self.assertEqual(self.log.path.read_bytes(), before)        # a failing check writes nothing
+        ident = self.log.add("pm", ["lead-dev"], "c", replaces=[1], guard=(box, lambda fresh: None))[0]
+        self.assertEqual((ident, self.box().replaced_by(1, "lead-dev")), (3, 3))
+
     # transitions
 
     def test_stale_boxes_cannot_repeat_a_claim_or_finalize_twice(self):

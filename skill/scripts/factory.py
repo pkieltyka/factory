@@ -659,6 +659,10 @@ def _record_problem(rec):
             return "expected an absolute file path"
         if "meta" in rec and not isinstance(rec["meta"], dict):
             return "expected meta to be an object"
+        numbers = rec.get("replaces")
+        if "replaces" in rec and not (isinstance(numbers, list) and numbers and len(set(numbers)) == len(numbers)
+                                      and all(type(n) is int and n > 0 for n in numbers)):
+            return "expected replaces to be distinct positive message ids"
     elif kind == "out":
         o, why = rec.get("o"), rec.get("why")
         if not (isinstance(rec.get("to"), str) and rec["to"]):
@@ -748,6 +752,7 @@ class Box:
         self._lineage = None                # the checkpoint lineage this box's view was proven in, by Log.out
         self._damage = None                 # set when an apply failed: the box is unusable until rebuilt
         self.deliveries = 0                 # delivered outcomes of messages that are not notes (a full box only)
+        self.replaced: dict[tuple[int, str], int] = {}   # (id, recipient) -> the newest message replacing that copy
 
     @classmethod
     def for_message(cls, path, ident, recipients, offset):
@@ -794,7 +799,13 @@ class Box:
             if opened is None or opened["id"] != ident:
                 return f"commit record for {ident} does not follow its message"
             self.uncommitted -= 1
-            self.msgs[ident] = dict(opened)
+            msg = self.msgs[ident] = dict(opened)
+            for old in msg.get("replaces", ()):
+                target = self.msgs.get(old)   # not an earlier committed message: ignored, never damage
+                if target is not None and old < ident and target.get("kind") == "say":
+                    for r in target["to"]:
+                        if r in msg["to"]:
+                            self.replaced[(old, r)] = ident
             return None
         if ident not in self.msgs:
             return f"outcome for unknown message {ident}"
@@ -829,6 +840,11 @@ class Box:
         self._usable()
         return [(msg, r) for ident, msg in sorted(self.msgs.items()) for r in msg["to"]
                 if (to is None or r == to) and self.outcome(ident, r)["o"] not in FINAL]
+
+    def replaced_by(self, ident, to):
+        """The newest committed message that replaces this copy, or None (#243)."""
+        self._usable()
+        return self.replaced.get((ident, to))
 
     def sending_terms(self):
         self._usable()
@@ -1229,14 +1245,18 @@ class Log:
     def _line(rec):
         return (json.dumps(rec, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
 
-    def add(self, sender, to, text, kind="say", file=None, meta=None):
-        """Store one message: (id, end offset, warning or None). Raises ValueError, LogDamage, NotStored, OSError."""
+    def add(self, sender, to, text, kind="say", file=None, meta=None, replaces=None, guard=None):
+        """Store one message: (id, end offset, warning or None). Raises ValueError, LogDamage, NotStored, OSError.
+        replaces: the message ids this one replaces, stored once each. guard: (box, check); under the lock, before
+        anything is written, box is refreshed and check(box) returns a problem (ValueError, nothing stored) or None."""
         recipients = list(to) if isinstance(to, (list, tuple)) else to
         rec = {"t": "msg", "id": 1, "at": utc_now(), "from": sender, "to": recipients, "kind": kind, "text": text}
         if file is not None:
             rec["file"] = file
         if meta is not None:
             rec["meta"] = meta
+        if replaces is not None:
+            rec["replaces"] = list(dict.fromkeys(replaces)) if isinstance(replaces, (list, tuple)) else replaces
         problem = _record_problem(rec)
         if problem:
             raise ValueError(problem)
@@ -1245,6 +1265,12 @@ class Log:
         except (TypeError, ValueError) as error:
             raise ValueError(f"message is not JSON-serializable: {error}") from error
         with self.locked(exclusive=True):
+            if guard is not None:
+                box, check = guard
+                self._refresh(box)
+                problem = check(box)
+                if problem:
+                    raise ValueError(problem)
             ident = self._prefix() + 1
             self._first_log()
             rec["id"] = ident
@@ -1307,6 +1333,8 @@ class Log:
         current = box.outcome(ident, to)
         if current["o"] in FINAL or current["o"] not in MOVES[o]:
             return False
+        if o == "sending" and box.replaced_by(ident, to) is not None:
+            return False   # a replaced copy is never claimed (#243)
         if o == "queued" and current["o"] == "queued" and current.get("why") == rec["why"]:
             return False
         try:
