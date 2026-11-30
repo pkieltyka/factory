@@ -1942,6 +1942,251 @@ class TeamCase(HcBackend, unittest.TestCase):
 
 
 @fake_only
+class ReplaceTests(TeamCase):
+    """say --replaces and what the keeper does with a replaced copy (#243, qa1_b_replace_cancel.md §3, §7 step 2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.operator, _ = self.terminal("operator", kind="operator")
+        self.fake.set_status(self.operator, "idle", app="claude-code")
+
+    def deliver(self):
+        for _ in range(2):
+            self.keeper.tick()
+            self.run_jobs()
+        self.keeper.tick()
+
+    def member(self, name="lead-dev", *, app="claude-code", status="idle"):
+        term, _ = self.terminal(name)
+        self.briefed(name, term)
+        self.fake.set_status(term, status, app=app)
+        return term
+
+    def send(self, *argv, caller=None):
+        """say from the operator's pane (or caller's), with the keeper delivering while say waits."""
+        def ensure(*args, **kwargs):
+            self.deliver()
+            return "keeper"
+
+        with patch.object(factory, "ensure_keeper", side_effect=ensure):
+            return self.say(caller or self.operator, *argv)
+
+    def ident(self, out):
+        return int(re.match(r"message (\d+)\n", out).group(1))
+
+    def wire(self, ident, recipient="lead-dev", lead=()):
+        msg = self.log.read_box()[1].msgs[ident]
+        text = next(m["text"] for m in self.log.read()[0] if m["t"] == "msg" and m["id"] == ident)
+        return factory.pane_message({**msg, "text": text}, recipient, list(lead))
+
+    def test_replace_waiting_copy_never_delivered(self):
+        term = self.member(app="codex", status="working")
+        status, out, err = self.send("lead-dev", "review a032df1")
+        old = self.ident(out)
+        self.assertEqual(self.outcome(old), {**self.outcome(old), "o": "queued", "why": "busy"})
+        status, out, err = self.send("lead-dev", "a032df1 merged; review 7dd05b1 instead", "--replaces", str(old))
+        new = self.ident(out)
+        self.assertEqual(status, 0, err)
+        self.assertIn(f"message {old} for @lead-dev: was still waiting; it will not be delivered", out)
+        self.fake.set_status(term, "idle", app="codex")
+        self.deliver()
+        self.assertEqual(self.inputs(term, None), [self.wire(new)])
+        self.assertEqual(self.outcome(old), {**self.outcome(old), "o": "dropped", "why": f"replaced by message {new}"})
+        self.assertEqual(self.outcome(new)["o"], "delivered")
+
+    def test_replace_delivered_copy_gets_lead_line(self):
+        term = self.member()
+        old = self.ident(self.send("lead-dev", "use os.CreateTemp")[1])
+        self.assertEqual(self.outcome(old)["o"], "delivered")
+        status, out, _ = self.send("lead-dev", "aa4f789 already does it; ignore that", "--replaces", str(old))
+        new = self.ident(out)
+        self.assertIn(f"message {old} for @lead-dev: already delivered; message {new} tells @lead-dev it replaces it",
+                      out)
+        self.assertEqual(self.inputs(term, None), [self.wire(old), self.wire(new, lead=[f"This replaces message {old}."])])
+        header = factory.message_header(self.log.read_box()[1].msgs[new], "lead-dev")
+        self.assertTrue(self.inputs(term, None)[1].startswith(header + f"\nThis replaces message {old}.\n"))
+
+    def test_replace_unconfirmed_copy_gets_lead_line_and_no_stopped_claim(self):
+        term = self.member()
+        old = self.add("lead-dev", "first")
+        _, box = self.log.read_box()
+        self.log.out(box, old, "lead-dev", "sending", term=term)
+        self.log.out(box, old, "lead-dev", "unconfirmed", why="lost reply", term=term)
+        status, out, _ = self.send("lead-dev", "second", "--replaces", str(old))
+        new = self.ident(out)
+        line = f"message {old} for @lead-dev: delivery unconfirmed, it may have arrived; message {new} tells"
+        self.assertIn(line, out)
+        self.assertNotIn("stopped", out.replace("was not stopped", ""))
+        self.assertEqual(self.inputs(term, None), [self.wire(new, lead=[f"This replaces message {old}."])])
+
+    def test_replace_one_of_two_recipients_leaves_the_other(self):
+        lead = self.member(app="codex", status="working")
+        reviewer = self.member("reviewer", app="codex", status="working")
+        old = self.ident(self.send("lead-dev", "reviewer", "review 1e0bb66")[1])
+        status, out, _ = self.send("lead-dev", "only lead-dev: rebase first", "--replaces", str(old))
+        new = self.ident(out)
+        self.assertIn(f"message {old} for @reviewer: unchanged (queued (busy)); @reviewer does not get message {new}",
+                      out)
+        self.assertIn(f"message {old} for @lead-dev: was still waiting; it will not be delivered", out)
+        for term in (lead, reviewer):
+            self.fake.set_status(term, "idle", app="codex")
+        self.deliver()
+        self.assertEqual(self.inputs(lead, None), [self.wire(new)])
+        self.assertEqual(self.inputs(reviewer, None), [self.wire(old, "reviewer")])
+        self.assertEqual(self.outcome(old, "reviewer")["o"], "delivered")
+
+    def test_replace_in_flight_then_refused_is_dropped_not_requeued(self):
+        term = self.member(app="codex")
+        old = self.add("lead-dev", "first")
+        self.keeper.tick()
+        self.assertEqual(self.outcome(old)["o"], "sending")
+        jobs, self.jobs[:] = list(self.jobs), []
+        with patch.object(factory, "ensure_keeper", return_value="keeper"), \
+                patch.object(factory, "wait_outcomes", lambda log, ident, names, offset, timeout=0:
+                             {n: {"o": "queued", "why": "busy"} for n in names}):
+            status, out, _ = self.say(self.operator, "lead-dev", "second", "--replaces", str(old))
+        new = self.ident(out)
+        self.assertIn(f"message {old} for @lead-dev: is being delivered and was not stopped; if it arrives, message"
+                      f" {new} says it replaces it", out)
+        self.fake.set_status(term, "working", app="codex")
+        for job in jobs:
+            job()                                                   # hc refuses the idle guard: nothing typed
+        self.keeper.tick()                                          # settled back to queued, then swept
+        history = [(r["o"], r.get("why")) for r in self.log.read()[0]
+                   if r["t"] == "out" and r["id"] == old and r["to"] == "lead-dev"]
+        self.assertEqual(history, [("sending", None), ("queued", "busy"), ("dropped", f"replaced by message {new}")])
+        self.fake.set_status(term, "idle", app="codex")
+        self.deliver()
+        self.assertEqual(self.inputs(term, None), [self.wire(new)])   # never typed, so no lead line
+
+    def test_replace_several_numbers_one_lead_line(self):
+        term = self.member()
+        first = self.ident(self.send("lead-dev", "one")[1])
+        second = self.ident(self.send("lead-dev", "two")[1])
+        new = self.ident(self.send("lead-dev", "both wrong", "--replaces", str(second), "--replaces", str(first),
+                                   "--replaces", str(first))[1])
+        self.assertEqual(self.log.read_box()[1].msgs[new]["replaces"], [second, first])
+        self.assertEqual(self.inputs(term, None)[-1],
+                         self.wire(new, lead=[f"This replaces messages {first} and {second}."]))
+        box = factory.Box(self.log.path)
+        box.msgs = {n: {"id": n, "kind": "say", "to": ["x"]} for n in (211, 219, 220)}
+        box.outcomes = {(n, "x"): {"o": "delivered"} for n in (211, 219, 220)}
+        msg = {"id": 223, "replaces": [220, 211, 219]}
+        self.assertEqual(factory.replace_lead(msg, "x", box), ["This replaces messages 211, 219 and 220."])
+        self.assertEqual(factory.replace_lead(msg, "y", box), [])
+
+    def test_replace_refusals_store_nothing(self):
+        reviewer = self.member("reviewer")
+        self.member()
+        by_pm = self.add("lead-dev", "from pm")
+        to_reviewer = self.log.add("operator", ["reviewer"], "for reviewer only")[0]
+        brief = self.log.add("operator", ["lead-dev"], "a brief", kind="brief")[0]
+        note = self.log.add("factory", ["operator"], "a note", kind="note", meta={"what": "quiet"})[0]
+        draft = self.state_dir / "messages" / "reviewer" / "lead-dev-fix-1.md"
+        draft.parent.mkdir(parents=True, exist_ok=True)
+        cases = (
+            (reviewer, ["lead-dev", "--file", str(draft), "--replaces", str(by_pm)],
+             f"message {by_pm} was sent by @pm; only @pm or @operator can replace it"),
+            (None, ["lead-dev", "x", "--replaces", str(brief)],
+             f"message {brief} is a brief; only a message sent with say can be replaced"),
+            (None, ["operator" if False else "lead-dev", "x", "--replaces", str(note)],
+             f"message {note} is a Factory note; only a message sent with say can be replaced"),
+            (None, ["lead-dev", "x", "--replaces", "999"], "message 999 does not exist"),
+            (None, ["lead-dev", "x", "--replaces", "0"], "message 0 does not exist"),
+            (None, ["lead-dev", "x", "--replaces", str(to_reviewer)], f"message {to_reviewer} did not go to @lead-dev"),
+            (None, ["lead-dev", "x", "--replaces", str(by_pm), "--replaces", "999"], "message 999 does not exist"),
+        )
+        for caller, argv, reason in cases:
+            draft.write_text("correction")
+            before = self.log.path.read_bytes()
+            with self.subTest(reason=reason):
+                status, out, err = self.send(*argv, caller=caller)
+                self.assertEqual((status, out), (2, ""), err)
+                self.assertEqual(err.strip(), f"nothing sent: {reason}")
+                self.assertEqual(self.log.path.read_bytes(), before)
+
+    def test_operator_may_replace_any_say_and_a_sender_its_own(self):
+        reviewer = self.member("reviewer")
+        self.member()
+        by_pm = self.add("lead-dev", "from pm")
+        status, out, err = self.send("lead-dev", "operator's correction", "--replaces", str(by_pm))
+        self.assertEqual(status, 0, err)
+        draft = self.state_dir / "messages" / "reviewer" / "lead-dev-own-1.md"
+        draft.parent.mkdir(parents=True, exist_ok=True)
+        draft.write_text("first")
+        own = self.ident(self.send("lead-dev", "--file", str(draft), caller=reviewer)[1])
+        draft.write_text("corrected")
+        status, out, err = self.send("lead-dev", "--file", str(draft), "--replaces", str(own), caller=reviewer)
+        self.assertEqual(status, 0, err)
+
+    def test_replace_judged_on_the_log_under_the_lock(self):
+        """A number valid on say's first read but repaired away before the write is refused, and nothing stored."""
+        self.member()
+        old = self.add("lead-dev", "first")
+        read_box = factory.Log.read_box
+
+        def read_then_rewrite(log):
+            result = read_box(log)
+            log.path.write_bytes(b"")                    # the log is moved aside and restarted under say
+            log.check_path.unlink(missing_ok=True)
+            return result
+
+        with patch.object(factory.Log, "read_box", read_then_rewrite):
+            status, out, err = self.send("lead-dev", "second", "--replaces", str(old))
+        self.assertEqual((status, out), (2, ""), err)
+        self.assertEqual(err.strip(), f"nothing sent: message {old} does not exist")
+        self.assertEqual(self.log.path.read_bytes(), b"")
+
+    def test_replace_survives_keeper_restart(self):
+        term = self.member(app="codex", status="working")
+        old = self.ident(self.send("lead-dev", "first")[1])
+        new = self.ident(self.send("lead-dev", "second", "--replaces", str(old))[1])
+        self.keeper = factory.Keeper(self.state_dir, self.hc, self.clock, self.pane.append, self.jobs.append)
+        self.keeper.title_out = io.StringIO()
+        self.fake.set_status(term, "idle", app="codex")
+        self.deliver()
+        self.assertEqual(self.inputs(term, None), [self.wire(new)])
+        self.assertEqual(self.outcome(old)["why"], f"replaced by message {new}")
+
+    def test_replace_inside_a_batch(self):
+        term = self.member(app="codex", status="working")
+        old = self.ident(self.send("lead-dev", "A: review 7dd05b1")[1])
+        other = self.ident(self.send("lead-dev", "C: unrelated")[1])
+        new = self.ident(self.send("lead-dev", "B: review 3c2beba instead", "--replaces", str(old))[1])
+        self.fake.set_status(term, "idle", app="codex")
+        self.deliver()
+        self.assertEqual(self.inputs(term, None), ["\n".join([self.wire(other), self.wire(new)])])
+        receipts = [self.outcome(i) for i in (other, new)]
+        self.assertEqual(len({r["turn"] for r in receipts}), 1)
+        self.assertEqual(self.outcome(old)["o"], "dropped")
+
+    def test_say_replaces_lines_for_dropped_and_an_unreadable_log(self):
+        reviewer = self.member("reviewer", app="codex", status="working")
+        self.member(app="codex", status="working")
+        old = self.ident(self.send("lead-dev", "reviewer", "first")[1])
+        _, box = self.log.read_box()
+        self.log.out(box, old, "reviewer", "dropped", why="stopped by down")
+        out = self.send("lead-dev", "reviewer", "second", "--replaces", str(old))[1]
+        self.assertIn(f"message {old} for @reviewer: was already dropped (stopped by down)", out)
+        with patch.object(factory, "replaced_lines", side_effect=OSError("cannot read")):
+            status, out, _ = self.send("lead-dev", "third", "--replaces", str(old))
+        new = self.ident(out)
+        self.assertIn(f"message {new} is stored; what it replaced could not be read: cannot read", out)
+        self.assertEqual(status, 0)
+
+    def test_inbox_shows_replaced_and_replaces(self):
+        self.member(app="codex", status="working")
+        old = self.ident(self.send("lead-dev", "first")[1])
+        new = self.log.add("operator", ["lead-dev"], "second", replaces=[old])[0]    # not swept by the keeper yet
+        rows = {m["id"]: o for m, o in factory.inbox_rows(self.log, "lead-dev")}
+        self.assertEqual(factory.inbox_outcome(rows[old]), f"replaced by message {new}, not delivered")
+        self.assertEqual(factory.inbox_outcome(rows[new]), f"queued (waiting); replaces {old}")
+        self.keeper.tick()
+        rows = {m["id"]: o for m, o in factory.inbox_rows(self.log, "lead-dev")}
+        self.assertEqual(factory.inbox_outcome(rows[old]), f"dropped (replaced by message {new})")
+
+
+@fake_only
 class TeamCommandTests(TeamCase):
     """v2 up, down, status and brief (launch_layout.md §§2, 6, 8; cli_skill.md §2) on the fake hc, with the keeper
     driven in-process."""

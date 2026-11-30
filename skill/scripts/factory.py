@@ -1372,8 +1372,8 @@ class Log:
         with self.locked(exclusive=True):
             self._refresh(box)
             current = tuple(self._queued_message(box, msg, recipient) for msg in messages)
-            if any(msg is None for msg in current):
-                return ()
+            if any(msg is None or box.replaced_by(msg["id"], recipient) is not None for msg in current):
+                return ()   # changed, claimed or replaced (#243) since the selection: select again next tick
             if still_eligible is not None and not all(still_eligible(msg) for msg in current):
                 return ()
             for ident in ids:
@@ -1527,7 +1527,17 @@ def inbox_rows(log, name, count=10):
     records, box = log.read_box()
     originals = {r["id"]: r for r in records if r["t"] == "msg"}   # the box drops text once final; these keep it
     chosen = [ident for ident in sorted(box.msgs) if name in box.msgs[ident]["to"]][-count:]
-    return [(originals[ident], box.outcome(ident, name)) for ident in chosen]
+    rows = []
+    for ident in chosen:
+        outcome = box.outcome(ident, name)
+        newer = box.replaced_by(ident, name)
+        if newer is not None:
+            outcome["replaced_by"] = newer
+        replaced = replaced_for(originals[ident], name, box)
+        if replaced:
+            outcome["replaces"] = replaced
+        rows.append((originals[ident], outcome))
+    return rows
 
 
 MESSAGE_FILE = re.compile(r"[A-Za-z0-9-]+\.[A-Za-z0-9]+")
@@ -1535,6 +1545,19 @@ MESSAGE_FILE = re.compile(r"[A-Za-z0-9-]+\.[A-Za-z0-9]+")
 
 def outcome_word(outcome):
     return f"queued ({outcome['why']})" if outcome["o"] == "queued" else outcome["o"]
+
+
+def inbox_outcome(outcome):
+    """inbox's outcome line, with what replaced the copy or what it replaces (#243)."""
+    if outcome["o"] == "queued" and outcome.get("replaced_by"):
+        word = f"replaced by message {outcome['replaced_by']}, not delivered"
+    elif outcome["o"] == "dropped":
+        word = f"dropped ({outcome['why']})"
+    else:
+        word = outcome_word(outcome)
+    if outcome.get("replaces"):
+        word += "; replaces " + ", ".join(map(str, outcome["replaces"]))
+    return word
 
 
 def lexical_path(path):
@@ -1840,23 +1863,49 @@ def pane_message(msg, recipient, lead=()):
 
 
 def eligible_messages(name, box, ready):
-    """Ordered queued copies, plus superseded startup briefs and their drop reasons."""
-    pending = [msg for msg, _ in box.pending(name) if box.outcome(msg["id"], name)["o"] == "queued"]
+    """Ordered queued copies, plus the copies to drop with their reasons: replaced copies (#243) and superseded
+    startup briefs."""
+    pending, drops = [], []
+    for msg, _ in box.pending(name):
+        if box.outcome(msg["id"], name)["o"] != "queued":
+            continue
+        newer = box.replaced_by(msg["id"], name)
+        if newer is None:
+            pending.append(msg)
+        else:
+            drops.append((msg, f"replaced by message {newer}"))
     if not ready:
         briefs = [msg for msg in pending if msg["kind"] == "brief"]
         if briefs:
-            return briefs[-1:], [(msg, "superseded") for msg in briefs[:-1]]
-    return pending, []
+            return briefs[-1:], drops + [(msg, "superseded") for msg in briefs[:-1]]
+    return pending, drops
+
+
+def replaced_for(msg, to, box):
+    """The earlier messages msg replaces that went to `to`, ascending (#243)."""
+    return sorted(n for n in msg.get("replaces", ()) if n < msg["id"] and n in box.msgs
+                  and box.msgs[n].get("kind") == "say" and to in box.msgs[n]["to"])
+
+
+def replace_lead(msg, to, box):
+    """The line under msg's header for `to`: the replaced copies that reached it or may have (#243)."""
+    numbers = [n for n in replaced_for(msg, to, box) if box.outcome(n, to)["o"] in ("delivered", "unconfirmed")]
+    if not numbers:
+        return []
+    if len(numbers) == 1:
+        return [f"This replaces message {numbers[0]}."]
+    listed = ", ".join(map(str, numbers[:-1])) + f" and {numbers[-1]}"
+    return [f"This replaces messages {listed}."]
 
 
 BATCH_BYTES = 8192
 
 
-def batch_prefix(messages, recipient):
+def batch_prefix(messages, recipient, lead=lambda msg: ()):
     """Length of the largest whole prefix that fits, and the notice for its queued remainder."""
     size, count, notice = 0, 0, ""
     for n, message in enumerate(messages, 1):
-        size += len(pane_message(message, recipient).encode("utf-8")) + (1 if n > 1 else 0)
+        size += len(pane_message(message, recipient, lead(message)).encode("utf-8")) + (1 if n > 1 else 0)
         if n > 1 and size > BATCH_BYTES:
             break
         if n == len(messages):
@@ -2526,13 +2575,16 @@ class Keeper:
                 self._record(msg, name, outcome, why=why)
 
     def _claim(self, messages, name, term, cond=None, *, still_eligible=None):
-        count, notice = batch_prefix(messages, name)
+        def lead(msg):
+            return replace_lead(msg, name, self.box)
+
+        count, notice = batch_prefix(messages, name, lead)
         if self.stop:
             return
         claimed = self.log.claim_many(self.box, name, messages[:count], term, still_eligible=still_eligible)
         if not claimed or self.stop:
             return
-        wire = "\n".join(pane_message(msg, name) for msg in claimed)
+        wire = "\n".join(pane_message(msg, name, lead(msg)) for msg in claimed)
         if notice:
             wire += "\n" + notice
         ids = tuple(msg["id"] for msg in claimed)
@@ -3104,6 +3156,44 @@ def outcome_lines(outcomes, operator, sender):
     return lines, int(bool(missing))
 
 
+def replace_problem(box, numbers, sender, operator, recipients):
+    """Why sender may not replace these messages for these recipients (qa1_b_replace_cancel.md §3.4), or None."""
+    for n in numbers:
+        old = box.msgs.get(n)
+        if old is None:
+            return f"message {n} does not exist"
+        if old.get("kind") != "say":
+            what = "a brief" if old.get("kind") == "brief" else "a Factory note"
+            return f"message {n} is {what}; only a message sent with say can be replaced"
+        if sender not in (old["from"], operator):
+            return f"message {n} was sent by @{old['from']}; only @{old['from']} or @{operator} can replace it"
+        if not set(old["to"]) & set(recipients):
+            return f"message {n} did not go to {', '.join('@' + r for r in recipients)}"
+    return None
+
+
+def replaced_lines(box, ident, numbers, recipients):
+    """say's report of each replaced message, per recipient, from the log as it is now (§3.4)."""
+    lines = []
+    for n in numbers:
+        for r in box.msgs[n]["to"]:
+            o = box.outcome(n, r)
+            if r not in recipients:
+                state = f"unchanged ({outcome_word(o)}); @{r} does not get message {ident}"
+            elif o["o"] == "queued" or (o["o"] == "dropped" and o.get("why") == f"replaced by message {ident}"):
+                state = "was still waiting; it will not be delivered"
+            elif o["o"] == "sending":
+                state = f"is being delivered and was not stopped; if it arrives, message {ident} says it replaces it"
+            elif o["o"] == "delivered":
+                state = f"already delivered; message {ident} tells @{r} it replaces it"
+            elif o["o"] == "unconfirmed":
+                state = f"delivery unconfirmed, it may have arrived; message {ident} tells @{r} it replaces it"
+            else:
+                state = f"was already dropped ({o.get('why')})"
+            lines.append(f"message {n} for @{r}: {state}")
+    return lines
+
+
 def _say_payload(args, state, sender, is_member):
     if args.file is None:
         if args.message is None:
@@ -3185,9 +3275,18 @@ def cmd_say(args):
     except ValueError as error:
         refuse(str(error))
     log = open_log(state)
+    numbers, guard = list(dict.fromkeys(args.replaces or ())), None
+    if numbers:
+        if min(numbers) < 1:
+            refuse(f"message {min(numbers)} does not exist")
+        try:
+            guard = (log.read_box()[1], lambda box: replace_problem(box, numbers, sender, operator, names))
+        except (LogDamage, OSError) as error:
+            refuse(str(error))
     try:
-        ident, offset, warning = log.add(sender, names, text, kind="say", file=recorded)
-    except LogDamage as error:
+        ident, offset, warning = log.add(sender, names, text, kind="say", file=recorded,
+                                         replaces=numbers or None, guard=guard)
+    except (LogDamage, ValueError) as error:   # ValueError: a replaced number judged on the log under the lock
         refuse(str(error))
     except NotStored as error:
         if error.partial:
@@ -3223,6 +3322,11 @@ def cmd_say(args):
         sys.exit(1)
     lines, code = outcome_lines(outcomes, operator, sender)
     print("\n".join(lines))
+    if numbers:
+        try:
+            print("\n".join(replaced_lines(log.read_box()[1], ident, numbers, names)))
+        except (LogDamage, OSError) as error:
+            print(f"message {ident} is stored; what it replaced could not be read: {error}")
     sys.exit(code)
 
 
@@ -3252,7 +3356,7 @@ def cmd_inbox(args):
         print(f"no messages for @{name}")
     for msg, outcome in rows:
         print(message_header(msg, name))
-        print(f"Outcome: {outcome_word(outcome)}")
+        print(f"Outcome: {inbox_outcome(outcome)}")
         for line in msg["text"].splitlines():
             print(f"    {line}")
 
@@ -4976,6 +5080,8 @@ def main(argv=None):
     sy.add_argument("to", nargs="+", help="recipient names separated by spaces or commas, or all for members only; "
                     "the last argument is the message unless --file")
     sy.add_argument("--file", help="send this file's contents")
+    sy.add_argument("--replaces", type=int, action="append", metavar="N",
+                    help="this message replaces message N (repeatable): a copy still waiting is never delivered")
 
     keeper = sub.add_parser("keeper", help="run the team's delivery process")
     keeper.add_argument("--state", required=True)
