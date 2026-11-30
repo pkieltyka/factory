@@ -6126,6 +6126,22 @@ class CancelTests(TeamCase):
         self.assertIn("lead-dev", self.held())                        # the fault cleared: the hold is kept
         self.assertNotIn("cannot vouch", err)
 
+    def test_up_keeps_a_valid_waiver_when_rebuilding_malformed_hold_metadata(self):
+        question = self.log.add("operator", ["lead-dev"], "question before cancellation", needs_reply=True)[0]
+        self.deliver()
+        self.assertEqual(self.outcome(question)["o"], "delivered")
+        self.assertEqual(self.cmd(self.operator, "down", "lead-dev", "--cancel")[0], 0)
+        team = factory.read_team(self.state_dir)
+        self.assertEqual(team["reply_waived"], {"lead-dev": [question]})
+        team["held"] = []
+        (self.state_dir / "team.json").write_text(json.dumps(team))
+
+        code, out, err = self.cmd(self.operator, "up", "lead-dev")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("team.json could not be read and was rebuilt", err)
+        self.assertEqual(self.held(), {})
+        self.assertEqual(factory.read_team(self.state_dir)["reply_waived"], {"lead-dev": [question]})
+
     def test_cancel_of_a_member_with_no_status_yet_says_so(self):
         set_held = factory.set_held
 
