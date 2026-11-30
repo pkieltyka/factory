@@ -27,6 +27,15 @@ Claude Code operator case 16 passed at `e9dbd4b` (Factory `2297fef72789`) with C
 
 Claude Code member cases 15 and 16 both passed in one invocation at `ab0ccc1` (Factory `2297fef72789`). In run `20261130T160010Z-3635488`, question #5 reached `lead-dev` and `reviewer`. The linked reply was #6, quiet note #7 named only `reviewer`, and the waiver stayed closed after restart. On the second scratch team, updates #3 and #4 stayed queued and absent through restart at turn 1. Ordinary #5 carried both IDs to t3; the member finished at turn 2 with both retrieved tokens written once in order. Record `/tmp/factory-qa-246-member-stage.pSbbqW/claude-member.json`.
 
+## Staged member matrix
+
+The following records are in `/tmp/factory-qa-246-native.YAvWSe/` at `da466bb` (Factory `2297fef72789`). In each passing case 15, #6 was the solo linked answer to #5. Quiet note #7 identified the missing reviewer reply, and the waiver survived a keeper restart. In each passing case 16, a single ordinary send indexed both stored updates, with exact token retrieval after restart.
+
+| Harness | Version | Model | Run | Case 15 | Case 16 |
+|---|---|---|---|---|---|
+| pi | 1.6.1 | openai/gpt-6-astra | `20261130T160423Z-3652004` | Pass | Pass |
+| omp | 19.2.1 | openai-codex/gpt-6-luna | `20261130T160633Z-3660281` | Pass | Pass |
+
 ## Regression checks on the integration head
 
 At `fcb1776`, both suites completed 641 tests. The fake suite skipped 27. The private real-hc suite skipped 266 and ran all 33 hc contract checks. Private rodeo smoke passed 10/10, cross qualification passed 4/4, and the Codex multi-profile fixture passed all four case 15/16 rows. The full merged-base checks remain pending.
