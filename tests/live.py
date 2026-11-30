@@ -2285,11 +2285,12 @@ class FixtureAdapter:
     def version(self, harness):
         return "fake_agent"
 
-    def _agent(self, harness):
+    def _agent(self, harness, *, operator=False):
         """The fake's command line: for the harness named in startup_dialog, one that first shows that harness's
         declared Enter-answered dialog, as a fresh start of it would."""
-        dialog = next((text for text, keys in harness_table().get(harness, {}).get("dialogs", []) if keys == ["enter"]),
-                      None) if getattr(self.team, "startup_dialog", None) == harness else None
+        dialogs = (operator_dialogs(harness) if operator else harness_table().get(harness, {}).get("dialogs", []))
+        dialog = next((text for text, keys in dialogs if keys == ["enter"]), None) \
+            if getattr(self.team, "startup_dialog", None) == harness else None
         if dialog is None:
             return shlex.join(self.agent)
         return (f"env FAKE_DIALOG={shlex.quote(dialog)} FAKE_DIALOG_KEYS= FAKE_DIALOG_STATE=none "
@@ -2322,7 +2323,7 @@ class FixtureAdapter:
 
     def operator_argv(self, harness):
         """The fake operator in a loop that waits for Enter between runs: quitting it leaves its pane open."""
-        return ["sh", "-c", f"while :; do {self._agent(harness)}; stty sane; read line; done"]
+        return ["sh", "-c", f"while :; do {self._agent(harness, operator=True)}; stty sane; read line; done"]
 
     def act_append(self, path, token):
         return f"ACT append {path} {token}"
