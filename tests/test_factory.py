@@ -3792,8 +3792,9 @@ class TeamCommandTests(TeamCase):
                          {"x": None})
         hc.read = lambda a: "Do you trust the contents of this project?"
         dialog = [["Do you trust the contents of this project?", []]]
-        self.assertIn("trust dialog", factory.await_ready(hc, {"x": (record, dialog)}, timeout=1, clock=clock,
-                                                          ready=("idle", "done"))["x"])
+        self.assertIn(f"ask the owner to answer the trust prompt in {term}",
+                      factory.await_ready(hc, {"x": (record, dialog)}, timeout=1, clock=clock,
+                                          ready=("idle", "done"))["x"])
 
     def test_brief_send_closes_by_whether_the_terminal_was_briefed(self):
         self.cmd(self.operator, "up", "lead-dev")
