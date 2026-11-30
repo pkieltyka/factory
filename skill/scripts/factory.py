@@ -1426,7 +1426,7 @@ class Log:
             if any(msg is None or box.replaced_by(msg["id"], recipient) is not None for msg in current):
                 return ()   # changed, claimed or replaced (#243) since the selection: select again next tick
             try:
-                team = _read_team_file(self.state, directory)
+                team = _require_team_file(self.state, directory)
             except Problem:
                 return ()                              # team.json unreadable: claim nothing; the keeper reports it
             if recipient in (team.get("held") or {}) and not all(passes_hold(msg) for msg in current):
@@ -1927,10 +1927,14 @@ def passes_hold(msg):
 def _held_in(log, directory):
     """team.json's held names, read through the directory descriptor of a lock the caller holds. A missing or
     unreadable file is Problem, never "nobody held": the callers then claim and drop nothing (architect-2)."""
-    team = _read_team_file(log.state, directory)
+    return set(_require_team_file(log.state, directory).get("held") or {})
+
+
+def _require_team_file(state, directory):
+    team = _read_team_file(state, directory)
     if not team:
-        raise Problem(f"no team.json in {log.state}", f"run {factory_command('up')}")
-    return set(team.get("held") or {})
+        raise Problem(f"no team.json in {state}", f"run {factory_command('up')}")
+    return team
 
 
 def _unsettled_refusal(error, term):
