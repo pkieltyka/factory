@@ -1,6 +1,6 @@
 # Reply and deferred update qualification, 2026-11-30
 
-The [approved plan](../../specs/projects/factory/phase_plans/qa1_reply_intent.md) covers #246 and #248. These are pilot results pending qualification on the merged #244 base. The runs used separate private hc cores with rodeo and absolute candidate commands. The JSON records list the scratch trust paths under `trust_entries`.
+The [approved plan](../../specs/projects/factory/phase_plans/qa1_reply_intent.md) covers #246 and #248. The live results retain their original source heads. The runs used separate private hc cores with rodeo and absolute candidate commands. The JSON records list the scratch trust paths under `trust_entries`.
 
 ## Codex member startup misses
 
@@ -53,3 +53,5 @@ At `fcb1776`, both suites completed 641 tests. The fake suite skipped 27. The pr
 At `91ae800`, stacked on #244 candidate `895d135`, both suites completed 655 tests. The fake suite skipped 27. The private real-hc suite skipped 278 and ran all 33 hc contract checks. Private rodeo smoke passed 10/10 and cross qualification passed 4/4. The three Codex case 16 fixture rows passed, including the tightened quiet-note receipt check. Records are under `/tmp/factory-qa-246-91ae800.E8h86J/`.
 
 At `2e024b5`, stacked on #244 PR head `574c8ba`, both suites completed 658 tests. The fake suite skipped 27. The private real-hc suite skipped 281 and ran all 33 hc contract checks. The native driver is byte-identical to the passing OpenCode head `293b90d`. The Factory changes since that head distinguish transient metadata read errors from actual damage, preserve valid reply waivers during a rebuild and explain a cancel when terminal status is unavailable. Architect-2 verified that none of the 15 live passes used these recovery paths and approved the lifecycle integration. Smoke passed 10/10, cross passed 4/4 and the Codex case 15/16 fixture passed all three rows at `129f8be`, with the same Factory and driver. Logs are under `/tmp/factory-qa-246-stacked.tFF4hi/` and `/tmp/factory-qa-246-stacked.WgAv9h/` respectively.
+
+The rebase onto merged #244 (`125a7c6`) also incorporates operator-tab naming, the revised held-message wording and the cancel help text. Architect-2 compared the two bases and confirmed that the passing case 15/16 paths and their driver are unaffected. The rebased smoke check exercises the new tab naming.
