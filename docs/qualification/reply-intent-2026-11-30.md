@@ -20,3 +20,9 @@ Case 15 passed with `gpt-6-luna` at `36b9245` (Factory `2297fef72789`), run `202
 ## Deferred update pilot
 
 Codex member case 16 passed both rows on `fcb1776` (Factory `7b985510269d`, hc 0.1.20, rodeo 0.2.1). Run `20261130T155404Z-3597136` used the previously qualified `gpt-6-luna` pin. Updates #3 and #4 stayed queued and off screen with the recipient still at turn 2 across a keeper restart. The ordinary #5 carried both IDs in one submitted input, with three receipts on t3 at turn 2. The member retrieved both full bodies and wrote their tokens once in order, ending at turn 3. In the overflow row, quiet note #8 arrived while #7 stayed queued. Oversized wake #9 ran without naming #7, which remained queued. Record `/tmp/factory-qa-246-fcb1776.X2wTXp/codex-member-16.json`.
+
+Claude Code operator case 16 passed at `e9dbd4b` (Factory `2297fef72789`) with Claude Code 2.1.332 and `claude-fable-5-2`. In run `20261130T155746Z-3625686`, the Codex peer reported ready 11.6 s after `up`. The operator stayed at turn 1 across storage and keeper restart. One input for ordinary #5 listed both updates, #3 and #4, with three receipts on t1 at turn 1. The operator retrieved both tokens in order and ended at turn 2. Record `/tmp/factory-qa-246-e9dbd4b.gBeRfx/claude-operator-16.json`.
+
+## Regression checks on the integration head
+
+At `fcb1776`, both suites completed 641 tests. The fake suite skipped 27. The private real-hc suite skipped 266 and ran all 33 hc contract checks. Private rodeo smoke passed 10/10, cross qualification passed 4/4, and the Codex multi-profile fixture passed all four case 15/16 rows. The full merged-base checks remain pending.
