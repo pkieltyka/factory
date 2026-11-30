@@ -7286,6 +7286,9 @@ class QualifyJudgeTests(unittest.TestCase):
                "second_count": 1, "third_count": 1, "committed_order": ["third", "second"],
                "order": ["finished", "third", "second"]}
         self.assertTrue(live.judge_between_mid_turn(mid))
+        same_turn = {**mid, "deliveries": {**mid["deliveries"], "third": mid["deliveries"]["second"]}}
+        self.assertFalse(live.judge_between_mid_turn(same_turn))
+        self.assertTrue(live.judge_between_mid_turn({**same_turn, "shared_input": True}))
         for broken in ({"deliveries": {**mid["deliveries"], "second": {"o": "delivered", "term": "t1", "turn": 2}}},
                        {"before_release": {"second_on_screen": True, "third_on_screen": False}},
                        {"order": ["finished", "second", "third"]}, {"third_count": 2},
