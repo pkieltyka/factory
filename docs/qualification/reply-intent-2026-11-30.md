@@ -35,6 +35,12 @@ The following records are in `/tmp/factory-qa-246-native.YAvWSe/` at `da466bb` (
 |---|---|---|---|---|---|
 | pi | 1.6.1 | openai/gpt-6-astra | `20261130T160423Z-3652004` | Pass | Pass |
 | omp | 19.2.1 | openai-codex/gpt-6-luna | `20261130T160633Z-3660281` | Pass | Pass |
+| OpenCode | v2.4.1+6f05140 | openrouter/openai/gpt-6-astra | `20261130T160933Z-3676634` | `not_run` at up | Pass |
+| agy | 1.5.18 | gemini-4-neon | `20261130T161048Z-3681567` | Pass | Pass |
+
+The OpenCode case 15 trial stopped at `up` exit 3. The Codex Luna reviewer’s brief #2 was still queued busy at return, and the reviewer had become idle at teardown. This precedes the 180 s member-readiness gate. OpenCode and agy case 16 captured the indexed input in `hc read` and verified both receipt tokens.
+
+Codex operator case 16 passed on `da466bb` with `gpt-6-luna`, run `20261130T161404Z-3696795`. The operator remained at its original turn while both updates were queued and during the keeper restart. One submitted input listed the two IDs on the later ordinary wake, and the operator wrote both retrieved tokens once in order. Record `codex-operator-16.json` in the staged evidence directory.
 
 ## Regression checks on the integration head
 
