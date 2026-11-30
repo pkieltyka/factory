@@ -9400,6 +9400,34 @@ class QualifyReportTests(unittest.TestCase):
 
 
 class QualifyFrameworkTests(unittest.TestCase):
+    def test_startup_miss_keeps_the_cutoff_sample_and_the_later_ready_state(self):
+        import live
+
+        clock = ManualClock()
+
+        def until(check, timeout):
+            if timeout == 180:
+                clock.sleep(timeout)
+                return None
+            return True
+
+        team = types.SimpleNamespace(operator="t1", members={"lead-dev": "codex"}, member=lambda name: "t3",
+                                     call=lambda *args, **kwargs: (0, "brief delivered"), until=until,
+                                     get=lambda term: {"status": {"state": "working"}, "turn": 1},
+                                     state=lambda term: "done")
+        run = live.Qualification("fixture")
+        with (patch.object(live, "_operator_start", return_value=True),
+              patch.object(live.time, "monotonic", clock.monotonic),
+              patch.object(live, "_team_quiet", return_value=8.0)):
+            self.assertFalse(live._up(team, run, 15, "member", "codex", ["linked-replies"]))
+        row, = run.data["rows"]
+        ready = row["proof"]["ready_after_up"]
+        self.assertEqual(row["status"], "not_run")
+        self.assertEqual(ready["lead-dev"], "done")
+        self.assertEqual(ready["member_waits"]["lead-dev"],
+                         {"ready_within_wait": False, "wait_s": 180, "after_up_s": 180,
+                          "state_at_sample": "working", "turn_at_sample": 1})
+
     def test_reply_lead_uses_the_active_candidate_after_an_earlier_team_closes(self):
         import live
 
