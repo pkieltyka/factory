@@ -5482,7 +5482,7 @@ def _qa_member_backlog(team, log, member, bodies, prefix):
         release.touch()
 
 
-def _expected_input(module, records, ids, notice=""):
+def _expected_input(module, records, ids):
     """Rebuild the expected input from the independently retained authored bodies."""
     raw = {m["id"]: m for m in records if m["t"] == "msg" and m["id"] in ids}
     envelopes = []
@@ -5491,7 +5491,7 @@ def _expected_input(module, records, ids, notice=""):
         body = msg["text"]
         envelopes.append(module.message_header(msg, "lead-dev") + "\n" + body
                          + ("" if body.endswith("\n") else "\n"))
-    return "\n".join(envelopes) + ("\n" + notice if notice else "")
+    return "\n".join(envelopes)
 
 
 def case_14(run, role, harness, adapter_class):
@@ -5578,10 +5578,7 @@ def _case_14_overflow(team, view, log, member, run, role, harness):
     records, box = log.read_box()
     deliveries = [box.outcome(i, "lead-dev") for i in ids]
     tail_header = module.message_header(box.msgs[tail], "lead-dev")
-    raw = {m["id"]: m for m in records if m["t"] == "msg" and m["id"] in ids}
-    module.Config(team.work)                       # the team's cwd is part of the rendered lookup command
-    count, footer = module.batch_prefix([raw[i] for i in ids], "lead-dev")
-    expected_prefix = _expected_input(module, records, ids[:2], footer).rstrip("\n")
+    expected_prefix = _expected_input(module, records, ids[:2])
     expected_tail = _expected_input(module, records, [tail]).rstrip("\n")
     lookup = None
     if team.real:
@@ -5595,7 +5592,11 @@ def _case_14_overflow(team, view, log, member, run, role, harness):
     first_inputs = _session_inputs(team, harness, markers[0])
     tail_inputs = _session_inputs(team, harness, markers[2])
     notice = f"1 more message (#{tail}) was waiting at this send"
-    whole_prefix = count == 2 and [s.rstrip("\n") for s in first_inputs] == [expected_prefix]
+    command = shlex.join(["python3", str(team.script.resolve()), "inbox", "--for", "lead-dev", "1",
+                          "--cwd", str(team.work.resolve())])
+    whole_prefix = len(first_inputs) == 1 and first_inputs[0].startswith(expected_prefix + "\n" + notice)
+    whole_prefix = (whole_prefix and command in first_inputs[0] and markers[2] not in first_inputs[0]
+                    and len(first_inputs[0].encode("utf-8")) <= module.BATCH_BYTES)
     whole_tail = [s.rstrip("\n") for s in tail_inputs] == [expected_tail]
     turns = [d.get("turn") for d in deliveries]
     ok = (held["working"] and all(o[0] == "queued" for o in held["outcomes"]) and (lookup or not team.real)
