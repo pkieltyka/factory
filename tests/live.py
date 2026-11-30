@@ -4879,6 +4879,11 @@ def _upgrade(team, peer):
              "deliveries": {"held": delivery(held), "queued": delivery(queued_id)},
              "operator_seen": seen, "between_turns": between, "operator": team.operator,
              "draft_exact": draft_receipt.exists() and draft_receipt.read_text() == literal + "\n", "peer": peer}
+    if held and queued_id and between:
+        turns = [d.get("turn") for d in proof["deliveries"].values()]
+        if type(turns[0]) is int and len(set(turns)) == 1:
+            proof["shared_input"] = _shared_input(team, team.operator_harness, box, "operator",
+                                                   [held, queued_id], [tok1, tok2])
     ok = (old != new and keepers == [keeper] and bool(held) and bool(draining) and still_held and bool(finished)
           and first_outcome.get("o") == "delivered" and queued_while_draining and bool(reexeced) and bool(acted)
           and claimed_under.get("version") == new and restart_seen and not exec_failed
@@ -4909,7 +4914,7 @@ def upgrade_row_status(ok, proof):
 
 def judge_between_upgrade(p):
     """case 7 upgrade with a between-turns operator: the live app selected the rule, both messages ended delivered
-    each starting a turn of its own (none typed into the owner's turn), each acted on once, held first; a held
+    after the owner's turn, each acted on once, held first. Equal turns need proof of one input. A held
     message the guard refused shows the requeue (sending, then queued busy) in its history."""
     seen, histories, deliveries = p.get("operator_seen") or {}, p.get("histories") or {}, p.get("deliveries") or {}
     held = histories.get("held") or []
@@ -4920,8 +4925,10 @@ def judge_between_upgrade(p):
     after = all(d.get("o") == "delivered" and d.get("started") is True and d.get("term") == p.get("operator")
                 and isinstance(d.get("turn"), int) and isinstance(release, int) and d["turn"] > release
                 for d in deliveries.values())
+    shared = len({d.get("turn") for d in deliveries.values()}) < len(deliveries)
     return bool(p.get("between_turns") and any(_app_selects(s.get("app")) for s in seen.values())
-                and len(deliveries) == 2 and after and requeued and p.get("held_message_count") == 1
+                and len(deliveries) == 2 and after and requeued and (not shared or p.get("shared_input") is True)
+                and p.get("held_message_count") == 1
                 and p.get("new_message_count") == 1 and p.get("effect_order") == ["held", "queued"])
 
 

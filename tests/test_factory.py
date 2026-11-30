@@ -7349,6 +7349,9 @@ class QualifyJudgeTests(unittest.TestCase):
               "deliveries": {"held": sent, "queued": {**sent, "turn": 5}},
               "held_message_count": 1, "new_message_count": 1, "effect_order": ["held", "queued"]}
         self.assertTrue(live.judge_between_upgrade(up))
+        same_turn = {**up, "deliveries": {"held": sent, "queued": sent}}
+        self.assertFalse(live.judge_between_upgrade(same_turn))
+        self.assertTrue(live.judge_between_upgrade({**same_turn, "shared_input": True}))
         for broken in ({"deliveries": {**up["deliveries"], "held": {**sent, "started": False}}},
                        {"deliveries": {**up["deliveries"], "held": {**sent, "turn": 3}}},     # typed into the owner's
                        {"deliveries": {**up["deliveries"], "held": {**sent, "term": "t9"}}},
