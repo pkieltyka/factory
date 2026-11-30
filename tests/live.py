@@ -5560,7 +5560,8 @@ def _case_14_overflow(team, view, log, member, run, role, harness):
         raise NotRun("the member never settled after the batching trial")
     module = factory_module(team.script)
     markers = [token() for _ in range(3)]
-    padding = "\n" + ("Filler text. " * 35 + "\n") * 7
+    padding_line = " ".join(["Filler text."] * 35)
+    padding = "\n" + (padding_line + "\n") * 7
 
     def bodies(work):
         cmd_request = ("Before appending, follow the overflow notice's exact inbox command to inspect the tail. "
