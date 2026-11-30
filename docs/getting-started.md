@@ -90,7 +90,7 @@ Pushing, deploying, destructive actions, spending and sending anything outside t
 
 ## Stop and come back
 
-From the operator's pane, `/factory2 down` stops configured members and keeps their saved conversations, worktrees and message log. Pass a name to stop one member. If it reports a live terminal for a removed member, use the command it gives to stop that terminal.
+From the operator's pane, `/factory2 down` stops configured members and keeps their saved conversations, worktrees and message log. Pass a name to stop one member. To stop a member's task without losing what was sent to it, use `/factory2 cancel NAME` (or `/factory2 down NAME --cancel`): the member reports and waits, its messages are held, and `/factory2 release NAME` delivers them after you have read its report. If it reports a live terminal for a removed member, use the command it gives to stop that terminal.
 
 Detach rodeo with its prefix key then **q** to leave terminals running in `hc`. Reopen the same named session to return. After an `hc` restart, restart your operator harness if needed. Use `/factory2 up NAME` for the members you want back. Factory tries the saved compatible conversation and reports a fresh start. Use `/factory2 inbox` to reread messages.
 

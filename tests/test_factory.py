@@ -10382,6 +10382,19 @@ class SkillTextTests(unittest.TestCase):
         self.assertIn("This replaces message N.", member)
         self.assertIn("--replaces N", member)
 
+    def test_skill_text_teaches_cancel_and_release(self):
+        """#244: the operator's skill and leading.md name cancel, down --cancel and release; the member prompt knows
+        the cancel notice's first line."""
+        skill = (factory.SKILL / "SKILL.md").read_text()
+        leading = (factory.SKILL / "references" / "leading.md").read_text()
+        member = (factory.SKILL / "templates" / "member-prompt.md").read_text()
+        for text in (skill, leading):
+            for command in ("factory.py cancel NAME", "factory.py down NAME --cancel", "factory.py release NAME"):
+                self.assertIn(command, text)
+        first = factory.cancel_text("operator", None, []).splitlines()[0]
+        self.assertIn(first.split(".")[0], member)
+        self.assertIn("queued (held)", member)
+
     @staticmethod
     def pages():
         root = factory.SKILL.parent
