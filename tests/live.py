@@ -2878,7 +2878,7 @@ def _team_for(adapter_class, role, harness, peer=None, **options):
     return QATeam(adapter_class, operator, {"lead-dev": member}, **options), peer
 
 
-def _up(team, run, case, role, harness, names):
+def _up(team, run, case, role, harness, names, *, settle_team=True):
     """Bring the team up; on failure every listed subcase is not_run with up's output."""
     if not _operator_start(team, run, case, role, harness, names):
         return False
@@ -2888,17 +2888,18 @@ def _up(team, run, case, role, harness, names):
             run.row(case, name, role, harness, "not_run", f"case {case} {name}", observed=out[-BOUND:],
                     reason=f"up exited {code}")
         return False
-    if not team.until(lambda: team.state(team.operator) in READY, 120):
+    if settle_team and not team.until(lambda: team.state(team.operator) in READY, 120):
         for name in names:
             run.row(case, name, role, harness, "not_run", f"case {case} {name}", reason="the operator never idled")
         return False
     waiting = [name for name in team.members                 # members past their startup before any case sends
                if not team.until(lambda: team.member(name) and team.state(team.member(name)) in READY, 180)]
-    quiet = _team_quiet(team, hold=8, timeout=600)    # the startup reports handled: a real operator's turn on a
-    # ready report can run for minutes (a Codex operator stayed working over 300 s in OpenCode's batch)
+    # A recipient-only trial checks the member's ready state. An unrelated operator's turn on a ready report
+    # can run for minutes and says nothing about that delivery.
+    quiet = _team_quiet(team, hold=8, timeout=600) if settle_team else None
     team.ready_states = {"operator": team.state(team.operator), "quiet_after_up": quiet,
                          **{name: team.state(team.member(name)) for name in team.members if team.member(name)}}
-    if quiet is None:
+    if settle_team and quiet is None:
         waiting = waiting or ["the team (not quiet for 8 s within 600 s)"]
     if waiting:
         for name in names:
@@ -5314,7 +5315,7 @@ def case_13(run, role, harness, adapter_class):
         raise NotRun("case 13 requires a real harness to interpret the envelope and reply")
     team, peer = _team_for(adapter_class, role, harness)
     with team:
-        if not _up(team, run, 13, role, harness, ["envelope"]):
+        if not _up(team, run, 13, role, harness, ["envelope"], settle_team=False):
             return
         log, module = factory_log(team), factory_module(team.script)
         member, view = team.member("lead-dev"), _pane_view(team)
@@ -5492,7 +5493,7 @@ def case_14(run, role, harness, adapter_class):
     between = between_turns(harness, role)
     with team:
         names = ["batch", "overflow"] if between else ["steering"]
-        if not _up(team, run, 14, role, harness, names):
+        if not _up(team, run, 14, role, harness, names, settle_team=False):
             return
         member, view = team.member("lead-dev"), _pane_view(team)
         log, module = factory_log(team), factory_module(team.script)
