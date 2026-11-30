@@ -43,7 +43,7 @@ import uuid
 SCRIPT = pathlib.Path(__file__).resolve()
 
 
-TEAM_COMMANDS = ("up", "down", "status", "inbox", "brief", "check")   # they act on one checkout's team
+TEAM_COMMANDS = ("up", "down", "status", "inbox", "brief", "check", "waive-reply")
 TEAM_ROOT = None    # the checkout this process found its team in (Config), for the commands it prints
 
 
@@ -879,6 +879,9 @@ class Box:
         return [(msg, r) for ident, msg in sorted(self.msgs.items()) for r in msg["to"]
                 if (to is None or r == to) and self.outcome(ident, r)["o"] not in FINAL]
 
+    def waking_pending(self, name):
+        return any(not msg.get("no_wake") for msg, _ in self.pending(name))
+
     def replaced_by(self, ident, to):
         """The newest committed message that replaces this copy, or None (#243)."""
         self._usable()
@@ -1427,6 +1430,9 @@ class Log:
                 return ()                              # team.json unreadable: claim nothing; the keeper reports it
             if recipient in held and not all(passes_hold(msg) for msg in current):
                 return ()                              # held since the selection's view (#244)
+            if any(msg.get("no_wake") for msg in current) and not any(
+                    msg["kind"] == "say" and not msg.get("no_wake") for msg in current):
+                return ()
             if still_eligible is not None and not all(still_eligible(msg) for msg in current):
                 return ()
             for ident in ids:
@@ -1584,7 +1590,7 @@ class Log:
         return rows, warnings
 
 
-def inbox_rows(log, name, count=10):
+def inbox_rows(log, name, count=10, *, waived=(), deferred=None):
     """The last count committed messages addressed to name, oldest first, each with that recipient's current
     outcome: [(message, outcome)]. One validated snapshot; reads only (phase_3.md §7). Raises LogDamage."""
     if type(count) is not int or count < 1:
@@ -1592,6 +1598,8 @@ def inbox_rows(log, name, count=10):
     if not (isinstance(name, str) and name):
         raise ValueError("a recipient name is needed")
     records, box = log.read_box()
+    if deferred is not None:
+        deferred.extend(deferred_lines(box, time.time(), name))
     originals = {r["id"]: r for r in records if r["t"] == "msg"}   # the box drops text once final; these keep it
     chosen = [ident for ident in sorted(box.msgs) if name in box.msgs[ident]["to"]][-count:]
     rows = []
@@ -1603,6 +1611,10 @@ def inbox_rows(log, name, count=10):
         replaced = replaced_for(originals[ident], name, box)
         if replaced:
             outcome["replaces"] = replaced
+        if originals[ident].get("no_wake"):
+            outcome["no_wake"] = True
+        if originals[ident].get("needs_reply") and waived is not None:
+            outcome["reply"] = reply_status(box, originals[ident], name, waived, include_closed=True)
         rows.append((originals[ident], outcome))
     return rows
 
@@ -1611,7 +1623,41 @@ MESSAGE_FILE = re.compile(r"[A-Za-z0-9-]+\.[A-Za-z0-9]+")
 
 
 def outcome_word(outcome):
+    if outcome.get("no_wake"):
+        if outcome["o"] == "queued":
+            return f"queued ({outcome['why']}; deferred until a normal message)"
+        if outcome["o"] == "delivered":
+            return "delivered (update listed; full text in inbox)"
     return f"queued ({outcome['why']})" if outcome["o"] == "queued" else outcome["o"]
+
+
+def inbox_count(box, name, oldest):
+    return sum(ident >= oldest and name in msg["to"] for ident, msg in box.msgs.items())
+
+
+def reply_status(box, msg, recipient, waived, *, include_closed=False):
+    ident, sender = msg["id"], msg["from"]
+    request = box.outcome(ident, recipient)
+    if ident in waived or box.replaced_by(ident, recipient) is not None or request["o"] == "dropped":
+        return f"Reply no longer requested from {recipient} for #{ident}." if include_closed else None
+    if answer := box.replies.get((ident, recipient)):
+        outcome = box.outcome(answer, sender)
+        if not include_closed and outcome["o"] == "delivered":
+            return None
+        command = factory_command("inbox", "--for", sender, inbox_count(box, sender, answer))
+        return (f"{recipient} answered #{ident} in #{answer}. To {sender}: {inbox_outcome(outcome)}. "
+                f"Read with {command}.")
+    if request["o"] == "delivered":
+        return f"{recipient} has not sent a linked reply to #{ident} (from {sender})."
+    return f"Reply request #{ident} from {sender} to {recipient}: {inbox_outcome(request)}."
+
+
+def reply_requests(box):
+    for ident in sorted(box.msgs):
+        msg = box.msgs[ident]
+        if msg.get("needs_reply"):
+            for recipient in sorted(msg["to"]):
+                yield msg, recipient
 
 
 def inbox_outcome(outcome):
@@ -1691,15 +1737,29 @@ def _validate_team(team):
                            or not all(isinstance(name, str) and name and _utc(since)
                                       for name, since in team["held"].items())):
         raise ValueError("expected held to map member names to UTC times")
+    _validate_waivers(team.get("reply_waived", {}))
+
+
+def _validate_waivers(waived):
+    if not isinstance(waived, dict) or any(
+            not isinstance(name, str) or not name or not isinstance(ids, list)
+            or any(type(n) is not int or n < 1 for n in ids) for name, ids in waived.items()):
+        raise ValueError("expected reply_waived to map recipients to positive message IDs")
 
 
 class TeamUnreadable(Problem):
-    """team.json exists but reading it failed (an I/O error): no proof of damage, so nothing may rebuild it."""
+    """team.json exists but reading it failed. Nothing may rebuild it on that evidence."""
+
+
+class TeamMalformed(Problem):
+    """team.json was read successfully but is invalid. Keep the parsed data when available."""
+
+    def __init__(self, what, fix, data):
+        super().__init__(what, fix)
+        self.data = data
 
 
 def _read_team_file(state, directory):
-    """team.json, {} when it is missing; TeamUnreadable for a read error, Problem for content that is not a valid
-    team.json (it does not parse, or fails _validate_team)."""
     if directory is None:
         return {}
     try:
@@ -1711,12 +1771,14 @@ def _read_team_file(state, directory):
             raw = stream.read()
     except OSError as error:
         raise TeamUnreadable(f"{state}/team.json cannot be read: {error}", f"run {factory_command('up')}") from error
+    team = None
     try:
         team = json.loads(raw)
         _validate_team(team)
         return team
     except ValueError as error:
-        raise Problem(f"{state}/team.json cannot be read: {error}", f"run {factory_command('up')}") from error
+        raise TeamMalformed(f"{state}/team.json cannot be read: {error}",
+                            f"run {factory_command('up')}", team) from error
 
 
 def read_team(state):
@@ -1753,18 +1815,22 @@ def update_team(state, reset=False, lost=None, **changes):
     given, gets "missing" or "malformed" for what this locked decision found."""
     log = open_log(state)
     with log.locked(exclusive=True) as directory:
-        if reset:
-            try:
-                current = _read_team_file(log.state, directory)
-            except TeamUnreadable:
-                raise
-            except Problem:
-                current = None
-        else:
+        try:
             current = _read_team_file(log.state, directory)
-        if lost is not None and not current:
-            lost.append("missing" if current == {} else "malformed")
-        current = current or {}
+        except TeamMalformed as error:
+            if not reset:
+                raise
+            if lost is not None:
+                lost.append("malformed")
+            current = {}
+            if log._stat() is not None and isinstance(error.data, dict) and "reply_waived" in error.data:
+                with contextlib.suppress(ValueError):
+                    saved = error.data["reply_waived"]
+                    _validate_waivers(saved)
+                    current["reply_waived"] = {name: list(dict.fromkeys(ids)) for name, ids in saved.items()}
+        else:
+            if lost is not None and not current:
+                lost.append("missing")
         team = {"v": 1, **current, **changes}
         _write_team_file(directory, team)
         return team
@@ -1954,6 +2020,21 @@ def find_team(args):
         return resolve_team(args, None)
 
 
+def deferred_lines(box, now, name=None):
+    queued = collections.defaultdict(list)
+    for msg, recipient in box.pending(name):
+        if msg.get("no_wake") and box.outcome(msg["id"], recipient)["o"] == "queued":
+            queued[recipient].append(msg)
+    lines = []
+    for recipient, updates in queued.items():
+        first, last = updates[0], updates[-1]
+        age = _age(now - datetime.datetime.fromisoformat(first["at"]).timestamp())
+        span = f"#{first['id']}" if first is last else f"#{first['id']} to #{last['id']}"
+        command = factory_command("inbox", "--for", recipient, inbox_count(box, recipient, first["id"]))
+        lines.append(f"{recipient}: {len(updates)} deferred ({span}, oldest {age}). Read with {command}.")
+    return lines
+
+
 def pending_lines(state, operator, now=None):
     if state is None:
         return ["pending: none"]
@@ -1980,6 +2061,7 @@ def pending_lines(state, operator, now=None):
     lines = ["pending: " + ("; ".join(parts) if parts else "none")]
     if operator in pairs:
         lines.append(f"read them with: {factory_command('inbox', '--for', operator)}")
+    lines.extend(deferred_lines(box, now))
     if box.uncommitted:
         noun = "entry" if box.uncommitted == 1 else "entries"
         lines.append(f"log: {box.uncommitted} uncommitted {noun} (never delivered)")
@@ -2080,6 +2162,27 @@ def batch_prefix(messages, recipient, lead=lambda msg: ()):
     return count, notice
 
 
+def update_prefix(box, name, updates, waking, free_bytes):
+    """The queued update IDs represented individually by one closing index."""
+    anchors = [msg["id"] for msg in waking if msg["kind"] == "say"]
+    if not updates or not anchors or any(msg["kind"] == "brief" for msg in waking):
+        return [], ""
+    first = updates[0]["id"]
+    command = factory_command("inbox", "--for", name, inbox_count(box, name, first))
+    listed, entries, index = [], [], ""
+    for msg in updates:
+        if msg["id"] > anchors[-1]:
+            break
+        entries.append(f"#{msg['id']} from {msg['from']}")
+        wire = (f"\nUpdates that did not need a turn: {', '.join(entries)}. Read them with {command}. "
+                f"Raise the count until #{first} is visible.\n")
+        if len(wire.encode("utf-8")) > free_bytes:
+            break
+        listed.append(msg)
+        index = wire
+    return listed, index
+
+
 def _quiet_or_ready_note(msg):
     return msg["kind"] == "note" and (msg.get("meta") or {}).get("what") in ("quiet", "ready")
 
@@ -2176,7 +2279,7 @@ def quiet_now(view, box, cfg, wall_now, monotonic_now, inflight, op_null_since, 
         terminal = view.terminal(name)
         ready = name == cfg.operator["name"] or (terminal is not None and terminal["address"] in briefed)
         messages, _ = eligible_messages(name, box, ready, held=name in held)
-        head = next((msg for msg in messages if not _quiet_or_ready_note(msg)), None)
+        head = next((msg for msg in messages if not msg.get("no_wake") and not _quiet_or_ready_note(msg)), None)
         if head is not None and decide(name, head, view, box, cfg, monotonic_now, op_null_since,
                                        held=name in held)[0] == "send":
             return False
@@ -2194,9 +2297,10 @@ def rearmed(q, view, box, cfg):
     return box.deliveries > q["meta"].get("deliveries", 0)
 
 
-def quiet_text(view, box, cfg, wall_now, quiet_for, held=()):
+def quiet_text(view, box, cfg, wall_now, quiet_for, held=(), *, waived=None):
     """keeper.md §6's note, from metadata only."""
     lines = [f"team quiet for {_age(quiet_for)}: nobody is working and nothing is waiting to be delivered."]
+    tentative = False
     for name in cfg.members:
         record = view.terminal(name) or view.finished(name)
         if record is None:
@@ -2205,6 +2309,9 @@ def quiet_text(view, box, cfg, wall_now, quiet_for, held=()):
         since = record.get("status_ms") if state not in ("gone",) else None
         line = f"{name} {state}" + (f" {_age(wall_now - since / 1000)}" if since else "") + "."
         got, sent = box.last_to(name), box.last_from(name)
+        if (got and got["kind"] == "say" and not got.get("no_wake") and not got.get("needs_reply")
+                and (sent is None or got["id"] > sent["id"])):
+            tentative = True
         line += f" Last received #{got['id']} from {got['from']}." if got else " Last received none."
         line += (f" Last sent #{sent['id']} to {', '.join(sent['to'])}." if sent
                  else " Last sent none.")
@@ -2213,7 +2320,19 @@ def quiet_text(view, box, cfg, wall_now, quiet_for, held=()):
         waiting = sum(1 for msg, _ in box.pending(name)
                       if not passes_hold(msg) and box.outcome(msg["id"], name)["o"] == "queued")
         lines.append(f"{name} is held after a cancel with {waiting} messages waiting: release or drop them.")
-    lines.append("A member whose last received message is newer than anything it sent may owe a reply.")
+    if tentative:
+        lines.append("A member whose last received message is newer than anything it sent may owe a reply.")
+    waived = waived or {}
+    missing = [reply_status(box, msg, name, waived.get(name, ())) for msg, name in reply_requests(box)
+               if box.outcome(msg["id"], name)["o"] == "delivered" and (msg["id"], name) not in box.replies]
+    missing = [line for line in missing if line is not None]
+    if missing:
+        stamp = datetime.datetime.fromtimestamp(wall_now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        lines.append(f"As of {stamp}, waiting for replies:")
+        lines.extend(missing[:10])
+        if len(missing) > 10:
+            lines.append(f"{len(missing)} requests are waiting; status shows the full list.")
+        lines.append(f"Before chasing anyone, check {factory_command('status')}.")
     return "\n".join(lines)
 
 
@@ -2477,7 +2596,8 @@ class Keeper:
                 self._deliver(view, now)
             operator = self.cfg.operator["name"]
             if (self.team.get("up") is not True and not self.inflight
-                    and (not view.operator or view.operator.get("status") is None or not self.box.pending(operator))):
+                    and (not view.operator or view.operator.get("status") is None
+                         or not self.box.waking_pending(operator))):
                 self.stop = "team is down"
         except (LogDamage, NotStored, OSError) as error:
             self._log_failed(error)
@@ -2541,7 +2661,8 @@ class Keeper:
         if now - self.quiet_since < self.cfg.quiet_grace:
             return
         meta = {"what": "quiet", "turns": sample[0], "deliveries": sample[1]}
-        text = quiet_text(view, self.box, self.cfg, wall, now - self.quiet_since, self.team.get("held") or {})
+        text = quiet_text(view, self.box, self.cfg, wall, now - self.quiet_since,
+                          self.team.get("held") or {}, waived=self.team.get("reply_waived"))
         ident = self.log.add("factory", [operator], text, kind="note", meta=meta)[0]
         self.log.refresh(self.box)
         stamp = time.strftime("%H:%M:%S", time.localtime(wall))
@@ -2710,6 +2831,10 @@ class Keeper:
                 self._drop_selected(old, name, reason)
             if is_held:
                 self._mark_held(name)
+            updates = [msg for msg in messages if msg.get("no_wake")]
+            messages = [msg for msg in messages if not msg.get("no_wake")]
+            if updates and not messages and name != operator and view.state(name) == "not started":
+                self.log.drop_queued(self.box, [name], ids={msg["id"] for msg in updates})
             route, still_eligible = view, None
             batching = self._batch_mode(name, view)
             if not batching and messages and not _quiet_or_ready_note(messages[0]):
@@ -2732,7 +2857,7 @@ class Keeper:
                     continue
                 action, detail = "queue", ["gone"]
             if action == "send":
-                self._claim(messages, name, *detail, still_eligible=still_eligible)
+                self._claim(messages, name, *detail, still_eligible=still_eligible, updates=updates)
                 continue
             why = detail[0]
             outcome = "queued" if action == "queue" else "dropped"
@@ -2793,21 +2918,25 @@ class Keeper:
             stamp = time.strftime("%H:%M:%S", time.localtime(self.clock.time()))
             self.emit(f"{stamp} #{ident} note: @{name} held with {len(waiting)} waiting")
 
-    def _claim(self, messages, name, term, cond=None, *, still_eligible=None):
+    def _claim(self, messages, name, term, cond=None, *, still_eligible=None, updates=()):
         state = None if name == self.cfg.operator["name"] else self.state
 
         def lead(msg):
             return replace_lead(msg, name, self.box) + reply_lead(msg, name, state)
 
         count, notice = batch_prefix(messages, name, lead)
+        waking = messages[:count]
+        footer = "\n" + notice if notice else ""
+        wire_size = len(("\n".join(pane_message(msg, name, lead(msg)) for msg in waking) + footer).encode("utf-8"))
+        listed, index = update_prefix(self.box, name, updates, waking, BATCH_BYTES - wire_size)
+        selected = sorted([*waking, *listed], key=lambda msg: msg["id"])
         if self.stop:
             return
-        claimed = self.log.claim_many(self.box, name, messages[:count], term, still_eligible=still_eligible)
+        claimed = self.log.claim_many(self.box, name, selected, term, still_eligible=still_eligible)
         if not claimed or self.stop:
             return
-        wire = "\n".join(pane_message(msg, name, lead(msg)) for msg in claimed)
-        if notice:
-            wire += "\n" + notice
+        wire = "\n".join(pane_message(msg, name, lead(msg)) for msg in claimed if not msg.get("no_wake"))
+        wire += footer + index
         ids = tuple(msg["id"] for msg in claimed)
         self.inflight[name] = ids
         try:
@@ -2863,7 +2992,8 @@ class Keeper:
         cases = []           # every unnoted receipt, not only a member's newest (@architect-2: #6 and #7 at one turn)
         for (ident, to), rec in sorted(self.box.outcomes.items()):
             msg = self.box.msgs.get(ident)
-            if to != operator and rec.get("o") == "delivered" and msg and msg["kind"] != "note":
+            if (to != operator and rec.get("o") == "delivered" and msg and msg["kind"] != "note"
+                    and not msg.get("no_wake")):
                 cases.append((to, ident, rec))
         noted = {(m["meta"].get("id"), m["meta"].get("term")) for m in self.box.msgs.values()
                  if m["kind"] == "note" and (m.get("meta") or {}).get("what") == "unstarted"}
@@ -3019,7 +3149,7 @@ def ensure_keeper(cfg, state, hc, view, force=False):
     if not team:
         raise Problem(f"no team.json in {state}", f"run {factory_command('up')}")
     log = open_log(state)
-    if not force and team.get("up") is not True and not log.read_box()[1].pending(cfg.operator["name"]):
+    if not force and team.get("up") is not True and not log.read_box()[1].waking_pending(cfg.operator["name"]):
         return None
     directory = log.open_dir(create=False)
     if directory is None:
@@ -3418,7 +3548,7 @@ def outcome_lines(outcomes, operator, sender):
         if outcome == "queued" and record["why"] == "held":
             line += (f": a cancel was requested for @{name}, which may still be finishing its turn; its messages"
                      f" wait until @{operator} releases it ({factory_command('release', name)})")
-        if outcome == "queued" and record["why"] == "busy":    # the recipient whose turn it waits for
+        if outcome == "queued" and record["why"] == "busy" and not record.get("no_wake"):
             line += (": Factory will deliver it when the operator's turn ends." if name == operator
                      else f": Factory will deliver it when @{name}'s turn ends.")
         lines.append(line)
@@ -3542,12 +3672,60 @@ def cmd_drop(args):
         print("\n".join(lines))
         for r in names:                              # enough rows to reach the oldest named copy
             oldest = min(n for n in numbers if r in box.msgs[n]["to"])
-            count = sum(1 for i, m in box.msgs.items() if i >= oldest and r in m["to"])
+            count = inbox_count(box, r, oldest)
             print(f"@{r}: {factory_command('inbox', '--for', r, count)}")
         sys.exit(1)
     lines, done = drop_lines(box, numbers, set(dropped), target)
     print("\n".join(lines))
     sys.exit(0 if done else 1)
+
+
+def cmd_waive_reply(args):
+    ident = args.id
+    names = []
+    target = None if args.for_name is None else args.for_name.lstrip("@")
+    if target == "":
+        stop_with("give a recipient name with --for")
+    if not os.environ.get("HC_TERMINAL_ID"):
+        stop_with("run waive-reply from the operator's pane or the requester's")
+    try:
+        cfg, state, me = resolve_team(args, Hc())
+        labels = me["labels"] if me else {}
+        caller = labels.get("factory.member")
+        if (not labels.get("factory.team") or not labels.get("factory.dir") or not caller
+                or labels.get("factory.kind") not in ("member", "operator")):
+            stop_with("run waive-reply from the operator's pane or the requester's")
+        log = open_log(state)
+        with log.locked(exclusive=True) as directory:
+            box = Box(log.path)
+            log._refresh(box)
+            msg = box.msgs.get(ident)
+            if msg is None or not msg.get("needs_reply"):
+                stop_with(f"message #{ident} is not a committed reply request")
+            if caller not in (msg["from"], cfg.operator["name"]):
+                stop_with(f"only {msg['from']} or the operator can waive replies to #{ident}")
+            if target is not None and target not in msg["to"]:
+                stop_with(f"message #{ident} was not addressed to {target}")
+            names = [target] if target is not None else msg["to"]
+            team = _read_team_file(log.state, directory)
+            if not team:
+                stop_with("team metadata is missing; run " + factory_command("up"))
+            waived = team.setdefault("reply_waived", {})
+            if any(ident not in waived.get(name, ()) for name in names):
+                for name in names:
+                    waived[name] = list(dict.fromkeys([*waived.get(name, ()), ident]))
+                _write_team_file(directory, team)
+    except Problem as error:
+        stop_with(f"{error.what}; {error.fix}")
+    except (HcDown, HcError, LogDamage) as error:
+        stop_with(str(error))
+    except OSError as error:
+        print(f"Waiver of #{ident} could not be confirmed: {error}. Check before repeating.", file=sys.stderr)
+        for name in names:
+            print(factory_command("inbox", "--for", name, inbox_count(box, name, ident)))
+        sys.exit(1)
+    for name in names:
+        print(f"Reply no longer requested from {name} for #{ident}.")
 
 
 def replaced_lines(box, ident, numbers, recipients):
@@ -3654,21 +3832,31 @@ def cmd_say(args):
         refuse(str(error))
     log = open_log(state)
     numbers, guard = list(dict.fromkeys(args.replaces or ())), None
-    if numbers:
-        if min(numbers) < 1:
-            refuse(f"message {min(numbers)} does not exist")
+    links = list(dict.fromkeys(args.reply_to or ()))
+    if args.no_wake and (args.needs_reply or links or numbers):
+        refuse("--no-wake cannot be combined with --needs-reply, --reply-to or --replaces")
+    if invalid := [ident for ident in (*numbers, *links) if ident < 1]:
+        refuse(f"message {min(invalid)} does not exist")
+    if numbers or links or args.needs_reply or args.no_wake:
         try:
             require_current_keeper(cfg, state, hc, view)
         except Problem as error:
             refuse(f"{error.what}; {error.fix}")
-        try:
-            guard = (log.read_box()[1], lambda box: replace_problem(box, numbers, sender, operator, names))
-        except (LogDamage, OSError) as error:
-            refuse(str(error))
+    if numbers or links:
+        def check(box):
+            if numbers and (problem := replace_problem(box, numbers, sender, operator, names)):
+                return problem
+            for ident in links:
+                if problem := _reply_link_problem(box.msgs.get(ident), ident, sender, names):
+                    return problem
+            return None
+
+        guard = (Box(log.path), check)
     try:
         ident, offset, warning = log.add(sender, names, text, kind="say", file=recorded,
-                                         replaces=numbers or None, guard=guard)
-    except (LogDamage, ValueError) as error:   # ValueError: a replaced number judged on the log under the lock
+                                         replaces=numbers or None, guard=guard, needs_reply=args.needs_reply,
+                                         no_wake=args.no_wake, reply_to=links or None)
+    except (LogDamage, ValueError) as error:   # ValueError: a reference was judged on the log under the lock
         refuse(str(error))
     except NotStored as error:
         if error.partial:
@@ -3685,16 +3873,17 @@ def cmd_say(args):
     print(f"message {ident}", flush=True)
     if warning:
         print(f"warning: {warning}", file=sys.stderr)
-    timeout = SAY_WAIT
-    try:
-        if ensure_keeper(cfg, state, hc, view) is None:
-            print(f"warning: the team is stopped. Message {ident} is stored and waits for {factory_command('up')}.",
-                  file=sys.stderr)
+    timeout = 0 if args.no_wake else SAY_WAIT
+    if not args.no_wake:
+        try:
+            if ensure_keeper(cfg, state, hc, view) is None:
+                print(f"warning: the team is stopped. Message {ident} is stored and waits for {factory_command('up')}.",
+                      file=sys.stderr)
+                timeout = 0
+        except (Problem, HcDown, HcError, LogDamage, OSError) as error:
+            print(f"warning: the keeper is not running ({error}). Message {ident} is stored and will be delivered once"
+                  f" it runs; run {factory_command('status')}.", file=sys.stderr)
             timeout = 0
-    except (Problem, HcDown, HcError, LogDamage, OSError) as error:
-        print(f"warning: the keeper is not running ({error}). Message {ident} is stored and will be delivered once"
-              f" it runs; run {factory_command('status')}.", file=sys.stderr)
-        timeout = 0
     try:
         outcomes = wait_outcomes(log, ident, names, offset, timeout)
     except (LogDamage, OSError) as error:
@@ -3702,6 +3891,8 @@ def cmd_say(args):
               f" run {factory_command('inbox')}.",
               file=sys.stderr)
         sys.exit(1)
+    if args.no_wake:
+        outcomes = {name: {**outcome, "no_wake": True} for name, outcome in outcomes.items()}
     lines, code = outcome_lines(outcomes, operator, sender)
     print("\n".join(lines))
     if numbers:
@@ -3727,7 +3918,13 @@ def cmd_inbox(args):
         else:
             member = labels.get("factory.member") if labels.get("factory.team") and labels.get("factory.dir") else None
             name = member or cfg.operator["name"]
-        rows = inbox_rows(open_log(state), name, args.count)
+        try:
+            waived = read_team(state).get("reply_waived", {}).get(name, ())
+        except Problem as error:
+            waived = None
+            print(f"reply status unavailable: {error.what}", file=sys.stderr)
+        deferred = []
+        rows = inbox_rows(open_log(state), name, args.count, waived=waived, deferred=deferred)
     except Problem as error:
         print(f"{error.what}. {error.fix}", file=sys.stderr)
         sys.exit(2)
@@ -3741,8 +3938,12 @@ def cmd_inbox(args):
         for line in reply_lead(msg, name, None if name == cfg.operator["name"] else state):
             print(line)
         print(f"Outcome: {inbox_outcome(outcome)}")
+        if line := outcome.get("reply"):
+            print(line)
         for line in msg["text"].splitlines():
             print(f"    {line}")
+    for line in deferred:
+        print(line)
 
 
 
@@ -4261,7 +4462,7 @@ def claude_settings(level, message_dir):
     """Claude Code's launch settings for a v2 member (§7): say, inbox and drop run outside a sandbox the owner turned
     on, and at full the hc socket is reachable inside it. The last key skips the first bypassPermissions warning."""
     script = ["python3", str(SCRIPT)]
-    commands = [shlex.join([*script, command]) + " *" for command in ("say", "inbox", "drop")]
+    commands = [shlex.join([*script, command]) + " *" for command in ("say", "inbox", "drop", "waive-reply")]
     sandbox = {"excludedCommands": commands, "filesystem": {"allowWrite": [str(message_dir)]}}
     if level == "full":
         sock = os.environ.get("HC_TERMINAL_SOCKET")
@@ -5472,6 +5673,9 @@ def _down(cfg, hc, team, state, names):
                       f" ({factory_command('release', name)} or {factory_command('drop', 'N...')})")
             else:
                 print(f"stopped @{name} (was {word}); {queued[name]} queued messages dropped")
+        for ident, name in dropped:
+            if box.msgs[ident].get("no_wake"):
+                print(f"dropped deferred update #{ident} for {name}")
         for name, address in recorded:               # only now: the swept stop no longer needs its gate
             try:
                 hc.rm(address)
@@ -5520,7 +5724,7 @@ def operator_unstarted(terminal, box, cfg):
     found = sorted(ident for (ident, to), rec in box.outcomes.items()          # every one, not the newest only
                    if to == name and rec.get("o") == "delivered" and rec.get("started") is False
                    and rec.get("turn") == terminal.get("turn") and rec.get("term") == terminal.get("address")
-                   and (box.msgs.get(ident) or {}).get("kind") != "note")     # (@reviewer on #235)
+                   and box.msgs[ident]["kind"] != "note" and not box.msgs[ident].get("no_wake"))
     return [f"operator: unstarted message #{ident} in {terminal.get('address')}: typed but did not start a turn;"
             f" find #{ident} with {factory_command('inbox', '--for', name, 20)} (raise the count until it appears) and"
             f" give its sender and exact text to a person, who compares them with the operator's input before pressing"
@@ -5556,9 +5760,18 @@ def cmd_status(args):
         if view.state(name) == "gone":
             print(interrupted_line(name, view.terminal(name) or view.finished(name), box))
     print("\n".join(pending_lines(state, operator)))
-    with contextlib.suppress(Problem):
-        for line in held_lines(read_team(state), box):
+    try:
+        team_meta = read_team(state)
+    except Problem as error:
+        print(f"reply status unavailable: {error.what}")
+    else:
+        for line in held_lines(team_meta, box):
             print(line)
+        if box is not None:
+            waived = team_meta.get("reply_waived", {})
+            for msg, name in reply_requests(box):
+                if line := reply_status(box, msg, name, waived.get(name, ())):
+                    print(line)
     keeper, keeper_error = None, None
     try:
         keeper = ensure_keeper(cfg, state, hc, view)
@@ -5820,6 +6033,9 @@ def main(argv=None):
     sy.add_argument("to", nargs="+", help="recipient names separated by spaces or commas, or all for members only; "
                     "the last argument is the message unless --file")
     sy.add_argument("--file", help="send this file's contents")
+    sy.add_argument("--needs-reply", action="store_true", help="ask each recipient for a linked reply")
+    sy.add_argument("--reply-to", type=int, action="append", metavar="ID", help="link a reply to a message (repeatable)")
+    sy.add_argument("--no-wake", action="store_true", help="queue an update for the next ordinary message")
     sy.add_argument("--replaces", type=int, action="append", metavar="N",
                     help="this message replaces message N (repeatable): a copy still waiting is never delivered")
 
@@ -5828,6 +6044,11 @@ def main(argv=None):
     dr.add_argument("--for", dest="for_name", help="only this recipient's copy")
     common(dr)
 
+    wr = sub.add_parser("waive-reply", help="end a reply request (requester or operator)")
+    wr.add_argument("id", type=int, metavar="N", help="request message ID")
+    wr.add_argument("--for", dest="for_name", help="only this recipient's copy")
+    common(wr)
+
     keeper = sub.add_parser("keeper", help="run the team's delivery process")
     keeper.add_argument("--state", required=True)
 
@@ -5835,7 +6056,8 @@ def main(argv=None):
     if args.cmd == "say":
         args.message = args.to.pop() if args.file is None and len(args.to) > 1 else None
     {"init": cmd_init, "harnesses": cmd_harnesses, "check": cmd_check, "up": cmd_up, "down": cmd_down,
-     "status": cmd_status, "inbox": cmd_inbox, "brief": cmd_brief, "say": cmd_say, "drop": cmd_drop, "cancel": cmd_cancel, "release": cmd_release,
+     "status": cmd_status, "inbox": cmd_inbox, "brief": cmd_brief, "say": cmd_say, "drop": cmd_drop,
+     "cancel": cmd_cancel, "release": cmd_release, "waive-reply": cmd_waive_reply,
      "keeper": cmd_keeper}[args.cmd](args)
 
 
