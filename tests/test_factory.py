@@ -2095,6 +2095,7 @@ class ReplyIntentTests(TeamCase):
                 self.log.out(box, ident, name, "delivered", term=term, started=False, turn=self.hc.get(term)["turn"])
             stamped[name] = update, wake
         self.keeper.box = self.log.read_box()[1]
+        self.keeper.cfg = self.cfg
         view = factory.team_view(self.hc, self.team)
         self.keeper._unstarted_notes(view)
         self.clock.now += factory.UNSTARTED_GRACE + 1
