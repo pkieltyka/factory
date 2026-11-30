@@ -22,7 +22,7 @@ Removed keys: `operator_wait`, `operator_wait_timeout`. New keys:
 | Harness | `session` | `session_env` | `resume_model` | `dialogs` |
 |---|---|---|---|---|
 | claude | `id` | `CLAUDE_CODE_SESSION_ID` | `any` | v1's two (`down`, `enter`) |
-| codex | | `CODEX_THREAD_ID` | `any` | `["Trust and continue", ["enter"]]`, removed if LC-2 succeeds |
+| codex | | `CODEX_THREAD_ID` | `any` | `["Trust and continue", []]` |
 | pi | | `PI_SESSION_ID` | `provider` | none |
 | omp | `dir` | none | `provider` | none |
 | opencode | `id` | none known (LC-11) | `provider` | none |
@@ -114,7 +114,9 @@ A switch inside a harness after its last `say` is outside this recovery path.
 
 **When a resume fails.** If a member started with `resume` exits before it is ready, `up` prints `@x: its saved conversation could not be resumed (<reason>); starting fresh`, removes the record, and starts it once more with a fresh plan. A second failure is reported like any failed start.
 
-### agy's trust dialog
+### Codex and agy trust dialogs
+
+On Codex 0.172.0 the dotted `-c 'projects."<dir>".trust_level="trusted"'` left the dialog open. The inline `-c 'projects={"<dir>"={trust_level="trusted"}}'` avoided it and left `config.toml` unchanged (LC-2). The cause of the lost first Enter remains unknown. `argv_codex` uses the member directory as its only table key and passes the same absolute `CODEX_HOME` used for checks. It leaves applicable saved local distrust, the owner's project settings and uncertain configurations to Codex. Trust from Factory's override expires when the process exits (§6.3).
 
 LC-7 passed (Phase 8, agy 1.5.18, in an isolated HOME). With `trustedWorkspaces` in agy's session-only `--settings`, the trust dialog does not appear, and agy writes no trust list. `launch_argv` therefore passes agy one `--settings` value, through `agy_trusted`: the JSON object from the permission level in `harnesses.toml` with `"trustedWorkspaces": [m["dir"]]` added, replacing the static `--settings` argument. Nothing is written to agy's global settings (§3 of the spec). The dialog stays in `dialogs` with no keys as the fallback: if it still shows, it is left to the owner (§6.3).
 
@@ -142,7 +144,7 @@ The program is started directly, not typed into a shell, so v1's 1,024-byte line
 1. `t = hc.get(address)`. `state == "finished"`: settle with `exited (code <n>)` plus the last non-empty line of `hc.read(address)`.
 2. `word = t.status.state` or None. If `word == "working"`: not ready, next member.
 3. Otherwise read the screen: `screen = "".join(hc.read(address).split())`. For each configured dialog whose text, with whitespace removed, is in `screen`:
-   - empty `keys`: settle with `waits on its trust dialog: accept it in its pane, then run: python3 <script> brief --send <member>` (the running script's absolute path, keeper.md §5);
+   - empty `keys`: ask the operator to have the owner answer in the named pane. The operator presses no keys there and runs the one printed `brief --send NAME` command afterward, using the running script's absolute path and the team's checkout (keeper.md §5).
    - not yet answered: `hc.keys(address, keys)` once, remember it, not ready this round;
    - already answered: not ready this round.
 4. No dialog on screen and `word == "idle"`: ready (§6.3). No other word counts.

@@ -4173,9 +4173,15 @@ def argv_claude(m, prompt_file, sess):
 
 
 # ---- codex
+CODEX_SYSTEM_DIR = pathlib.Path("/etc/codex")
+
+
+def codex_home():
+    return pathlib.Path(os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex").expanduser().absolute()
+
+
 def codex_models():
-    home = pathlib.Path(os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex")
-    path = home / "models_cache.json"
+    path = codex_home() / "models_cache.json"
     try:
         data = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError):
@@ -4192,6 +4198,86 @@ def model_codex(checker, model, harness):
     return bare, models[bare]
 
 
+def _codex_owner_launch_args(args):
+    for i, arg in enumerate(args):
+        flag, _, value = arg.partition("=")
+        if flag in ("--profile", "--cd", "--worktree", "--remote") or flag.startswith(("-p", "-C")):
+            return True
+        if flag in ("-c", "--config"):
+            override = value if "=" in arg else (args[i + 1] if i + 1 < len(args) else "")
+        elif arg.startswith("-c"):
+            override = arg[2:]
+        else:
+            continue
+        key = override.partition("=")[0].partition(".")[0].strip().strip("\"'")
+        if key in ("projects", "profile", "project_root_markers"):
+            return True
+    return False
+
+
+def _codex_file_absent(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _codex_config(path):
+    try:
+        with path.open("rb") as stream:
+            return tomllib.load(stream)
+    except FileNotFoundError:
+        if _codex_file_absent(path):
+            return {}
+        raise       # a broken symlink also opens with ENOENT
+
+
+def _codex_checkout_paths(directory):
+    """The current checkout and the linked worktree's primary checkout, in addition to cwd."""
+    git = ["git", "-C", str(directory)]
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    top = subprocess.run(git + ["rev-parse", "--show-toplevel"], capture_output=True, check=True,
+                         timeout=PROBE_TIMEOUT, env=env).stdout.removesuffix(b"\n")
+    listing = subprocess.run(git + ["worktree", "list", "--porcelain", "-z"], capture_output=True, check=True,
+                             timeout=PROBE_TIMEOUT, env=env).stdout
+    first = listing.split(b"\0", 1)[0]
+    if not first.startswith(b"worktree "):
+        raise ValueError("no primary checkout")
+    roots = {pathlib.Path(os.fsdecode(path)) for path in (top, first.removeprefix(b"worktree "))}
+    if not all(root.is_absolute() for root in roots):
+        raise ValueError("checkout path is not absolute")
+    return {directory, *(root.resolve(strict=True) for root in roots)}
+
+
+def _codex_trust_args(m, home):
+    """Trust only the launch cwd and only when the local trust sources permit it (LC-2)."""
+    if _codex_owner_launch_args(m["args"]):
+        return []
+    try:
+        if not _codex_file_absent(CODEX_SYSTEM_DIR / "managed_config.toml"):
+            return []
+        configs = [_codex_config(path / "config.toml") for path in (home, CODEX_SYSTEM_DIR)]
+        if any("profile" in config for config in configs):
+            return []
+        directory = pathlib.Path(m["dir"]).resolve(strict=True)
+        applicable = _codex_checkout_paths(directory)
+        applicable |= {parent for path in applicable for parent in path.parents}
+        for config in configs:
+            projects = config.get("projects", {})
+            if not isinstance(projects, dict):
+                return []
+            for path, project in projects.items():
+                folder = pathlib.Path(path)
+                if (folder.is_absolute() and folder.resolve() in applicable
+                        and (not isinstance(project, dict) or project.get("trust_level") not in (None, "trusted"))):
+                    return []
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return []
+    quoted = json.dumps(str(directory), ensure_ascii=False).replace("\x7f", "\\u007f")
+    return ["-c", f'projects={{{quoted}={{trust_level="trusted"}}}}']
+
+
 def argv_codex(m, prompt_file, sess):
     # Developer instructions point Codex to the private file with its full standing instructions.
     pointer = (f"You are {m['name']}, the {m['role']} on a team of coding agents. Your standing instructions are in"
@@ -4202,9 +4288,11 @@ def argv_codex(m, prompt_file, sess):
     argv = ["--no-daemon", "-m", m["model"], "-C", m["dir"],
             "-c", f"model_reasoning_effort={json.dumps(m['thinking'])}",
             "-c", f"developer_instructions={json.dumps(pointer)}"]
+    home = codex_home()
+    argv.extend(_codex_trust_args(m, home))
     if m["permissions"] == "guarded":
         argv += ["--add-dir", str(m["state_dir"])]
-    return (sess["args"] if sess else []) + argv, {}   # resume <id> goes before the options
+    return (sess["args"] if sess else []) + argv, {"CODEX_HOME": str(home)}   # resume <id> before options
 
 
 # ---- pi and omp (omp keeps pi's flags and session format)
@@ -4607,6 +4695,9 @@ def _last_line(hc, address):
     return lines[-1] if lines else ""
 
 
+OWNER_TRUST_PROMPT = "ask the owner to answer the trust prompt"
+
+
 def await_ready(hc, started, timeout=LAUNCH_TIMEOUT, clock=time, ready=("idle",)):
     """started: {member: (its terminal record, its harness's dialogs)}. Polls every member every 0.5 s until each
     is settled or the deadline passes. -> {member: None when ready, else the reason it is not}. A launch waits for
@@ -4639,7 +4730,8 @@ def await_ready(hc, started, timeout=LAUNCH_TIMEOUT, clock=time, ready=("idle",)
                 if asked:
                     text, keys = asked
                     if not keys:
-                        outcome[name] = ("waits on its trust dialog: accept it in its pane, then run:"
+                        outcome[name] = (f"{OWNER_TRUST_PROMPT} in {address}. Do not press keys"
+                                         " there. After the owner answers, run"
                                          f" {factory_command('brief', '--send', name)}")
                     elif text not in answered[name] and seen.get(name) == text:
                         hc.keys(address, keys)       # on its second poll: a harness that just drew it may not read yet
@@ -5628,6 +5720,9 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
     if failed:
         ended += ("could not be watched",)
         for n, why in failed.items():
+            if why.startswith(OWNER_TRUST_PROMPT):     # the dialog report already gives its recovery command
+                print(f"@{n} is not ready: {why}", file=sys.stderr)
+                continue
             if n in fixes:
                 fix = fixes[n]
             elif n in starts and not why.startswith(ended):

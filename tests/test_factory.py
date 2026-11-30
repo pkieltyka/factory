@@ -3408,10 +3408,57 @@ class TeamCommandTests(TeamCase):
         self.fake.on_run("pm", status="idle", screen="Do you trust the contents of this project?")
         code, out, err = self.cmd(self.operator, "up")
         self.assertEqual(code, 3)
-        self.assertIn("waits on its trust dialog: accept it in its pane, then run: " + CMD("brief", "--send", "pm"),
-                      err)
+        term = self.member_terms()["pm"]
+        self.assertIn(f"ask the owner to answer the trust prompt in {term}. Do not press keys there. "
+                      "After the owner answers, run " + CMD("brief", "--send", "pm"), err)
         self.assertFalse(self.fake.calls("terminal.keys"))
         self.assertFalse([m for m in self.log.read_box()[1].msgs.values() if m["kind"] == "brief"])
+
+    def test_a_codex_trust_prompt_waits_for_the_owner_even_during_brief_retry(self):
+        self.assertEqual(factory.TABLE["codex"]["dialogs"], [["Trust and continue", []]])
+        self.fake.on_run("lead-dev", status=None, screen="Folder access\n1. Trust and continue")
+        with patch.dict(os.environ, CODEX_HOME=str(self.env.home / ".codex")):
+            code, _, err = self.cmd(self.operator, "up", "lead-dev")
+        self.assertEqual(code, 3, err)
+        term = self.member_terms()["lead-dev"]
+        brief = CMD("brief", "--send", "lead-dev")
+        handoff = (f"ask the owner to answer the trust prompt in {term}. Do not press keys there. "
+                   f"After the owner answers, run {brief}")
+        self.assertIn(handoff, err)
+        self.assertEqual(err.count(brief), 1)
+        code, out, _ = self.cmd(self.operator, "brief", "--send", "lead-dev")
+        self.assertEqual(code, 1, out)
+        self.assertIn(handoff, out)
+        self.assertFalse(self.fake.calls("terminal.keys"))
+        self.assertFalse(self.log.read_box()[1].msgs)
+
+    def test_codex_launch_trust_survives_down_up_and_fresh_transitions(self):
+        subprocess.run([GIT, "-C", str(self.root), "init", "-q"], capture_output=True, check=True)
+        with patch.dict(os.environ, CODEX_HOME=str(self.env.home / ".codex")), \
+                patch.object(factory, "CODEX_SYSTEM_DIR", self.env.root / "system"):
+            for permission in ("guarded", "full"):
+                self.env.write_brief(formation({
+                    "lead-dev": {"harness": "codex", "model": self.cfg.members["lead-dev"]["model"],
+                                 "permissions": permission}}))
+                for options, resume in (([], False), ([], True), (["--fresh"], False)):
+                    with self.subTest(permission=permission, options=options, resume=resume):
+                        code, out, err = self.cmd(self.operator, "up", "lead-dev", *options)
+                        self.assertEqual(code, 0, out + err)
+                        request = self.fake.calls("terminal.run")[-1]["params"]
+                        argv = request["argv"]
+                        self.assertEqual(argv[1:3] == ["resume", "thread-a"], resume)
+                        self.assertIn("--approve-for-me" if permission == "guarded"
+                                      else "--dangerously-bypass-approvals-and-sandbox", argv)
+                        self.assertEqual(request["env"]["CODEX_HOME"], str(self.env.home / ".codex"))
+                        value, = [arg for arg in argv if arg.startswith("projects=")]
+                        self.assertEqual(tomllib.loads(value), {
+                            "projects": {str(self.root): {"trust_level": "trusted"}}})
+                        term = self.member_terms()["lead-dev"]
+                        factory.record_session(self.cfg, self.state_dir, "lead-dev", term,
+                                               {"CODEX_THREAD_ID": "thread-a"})
+                        code, out, err = self.cmd(self.operator, "down", "lead-dev")
+                        self.assertEqual(code, 0, out + err)
+                (self.state_dir / factory.SESSIONS).unlink()
 
     def test_a_resume_that_exits_is_retried_fresh_once(self):
         old = self.terminal("lead-dev")[0]
@@ -8420,6 +8467,114 @@ class InboxReaderTests(unittest.TestCase):
         self.assertEqual(after, before)
 
 
+class CodexTrustTests(unittest.TestCase):
+    def setUp(self):
+        env = self.enterContext(Env(git=True))
+        self.repo, self.home, self.system = env.repo, env.root / "codex home", env.root / "system"
+        self.home.mkdir()
+        self.system.mkdir()
+        self.enterContext(patch.dict(os.environ, CODEX_HOME=str(self.home)))
+        self.enterContext(patch.object(factory, "CODEX_SYSTEM_DIR", self.system))
+        self.configs = [self.home / "config.toml", self.system / "config.toml"]
+        self.worktree = env.root / 'linked. tree "\\雪🌲'
+        subprocess.run([GIT, "-C", str(self.repo), "worktree", "add", "-qb", "member", str(self.worktree)],
+                       check=True, capture_output=True)
+        self.member = dict(name="lead-dev", role="lead-dev", harness="codex", model="gpt-6.2-astra", thinking="high",
+                           dir=str(self.worktree), state_dir=env.root, permissions="full", args=[])
+
+    def launch(self, args=()):
+        return factory.launch_argv(dict(self.member, args=list(args)), self.home / "prompt.md")
+
+    def check_generated(self):
+        argv, env = self.launch()
+        self.assertEqual(env, {"CODEX_HOME": str(self.home)})
+        self.assertEqual(argv[argv.index("-C") + 1], str(self.worktree))
+        at, = [i for i, value in enumerate(argv) if value.startswith("projects=")]
+        self.assertEqual(argv[at - 1], "-c")
+        self.assertEqual(tomllib.loads(argv[at]), {"projects": {str(self.worktree): {"trust_level": "trusted"}}})
+
+    def check_suppressed(self, args=()):
+        argv, _ = self.launch(args)
+        self.assertFalse(any(value.startswith("projects=") for value in argv[:len(argv) - len(args)]))
+        if args:
+            self.assertEqual(argv[-len(args):], list(args))
+
+    def test_absent_configs_allow_one_correctly_quoted_cwd_key(self):
+        self.check_generated()
+        self.assertTrue(all(not path.exists() for path in self.configs))
+
+    def test_unrelated_distrust_and_profile_declarations_do_not_block_generation(self):
+        for path in self.configs:
+            original = '[projects."/unrelated"]\ntrust_level="untrusted"\n[profiles.example]\nmodel="unused"\n'
+            path.write_text(original)
+            self.check_generated()
+            self.assertEqual(path.read_text(), original)
+
+    def test_local_distrust_wins_for_the_cwd_linked_root_and_ancestor(self):
+        cwd = self.worktree / "sub"
+        cwd.mkdir(exist_ok=True)
+        self.member["dir"] = str(cwd)
+        for path in self.configs:
+            for folder in (cwd, self.worktree, self.repo, self.repo.parent):
+                with self.subTest(config=path, folder=folder):
+                    original = f'[projects.{json.dumps(str(folder), ensure_ascii=False)}]\ntrust_level="untrusted"\n'
+                    path.write_text(original)
+                    self.check_suppressed()
+                    self.assertEqual(path.read_text(), original)
+            path.unlink()
+
+    def test_each_local_config_must_be_readable_and_unambiguous_when_present(self):
+        for path in self.configs:
+            with self.subTest(config=path, failure="dangling link"):
+                path.symlink_to(path.parent / "missing")
+                self.check_suppressed()
+                path.unlink()
+            for content in ("projects = {", "projects = 1",
+                            f'[projects]\n{json.dumps(str(self.worktree), ensure_ascii=False)} = true',
+                            'profile = "selected"'):
+                with self.subTest(config=path, content=content):
+                    path.write_text(content)
+                    self.check_suppressed()
+            path.write_text("")
+            real_open = pathlib.Path.open
+            for number in (errno.EACCES, errno.EIO):
+                with self.subTest(config=path, errno=number):
+                    def open_config(candidate, *args, **kwargs):
+                        if candidate == path:
+                            raise OSError(number, os.strerror(number))
+                        return real_open(candidate, *args, **kwargs)
+                    with patch.object(pathlib.Path, "open", open_config):
+                        self.check_suppressed()
+            path.unlink()
+
+    def test_managed_file_presence_or_uncertainty_suppresses_without_reading_it(self):
+        managed = self.system / "managed_config.toml"
+        managed.symlink_to(self.system / "missing")
+        with patch.object(pathlib.Path, "open", side_effect=AssertionError("no config should be opened")):
+            self.check_suppressed()
+        managed.unlink()
+        stat = pathlib.Path.lstat
+
+        def lstat(path, *args, **kwargs):
+            if path == managed:
+                raise PermissionError(errno.EACCES, "denied")
+            return stat(path, *args, **kwargs)
+
+        with patch.object(pathlib.Path, "lstat", lstat):
+            self.check_suppressed()
+
+    def test_owner_projects_profile_and_directory_arguments_take_precedence(self):
+        for args in (["-c", "projects={}"], ["--config", 'projects."/path".trust_level="untrusted"'],
+                     ["--config=projects={}"], ["-cprojects={}"], ["-c", "'projects'={}"],
+                     ["--profile", "mine"], ["-pmine"], ["-c", 'profile="mine"'],
+                     ["--cd=/chosen"], ["-C", "/chosen"], ["--worktree"], ["--remote", "chosen"]):
+            with self.subTest(args=args):
+                self.check_suppressed(args)
+        argv, _ = self.launch(["-c", "features.shell_tool=true"])
+        self.assertTrue(any(value.startswith("projects=") for value in argv))
+        self.assertEqual(argv[-2:], ["-c", "features.shell_tool=true"])
+
+
 class SessionTests(unittest.TestCase):
     """sessions.jsonl and session_plan (launch_layout.md §3)."""
 
@@ -8812,7 +8967,8 @@ class ReadyTests(unittest.TestCase):
 
     def test_a_dialog_without_keys_is_left_to_the_owner(self):
         out, hc = self.ready({"a": [("live", "blocked", self.TRUST)]}, [[self.TRUST, []]])
-        self.assertEqual(out, {"a": "waits on its trust dialog: accept it in its pane, then run: "
+        self.assertEqual(out, {"a": "ask the owner to answer the trust prompt in a. Do not press keys there. "
+                                    "After the owner answers, run "
                                     + CMD("brief", "--send", "a")})
         self.assertEqual(hc.keys_sent, [])
 
@@ -9357,6 +9513,19 @@ class QualifyJudgeTests(unittest.TestCase):
         self.assertEqual(live.judge_dialog(owner, None, True, suppressed=True)[0], "pass")   # agy's argument, verified
         self.assertEqual(live.judge_dialog(owner, None, True)[0], "not_run")      # no prompt alone proves nothing
         self.assertEqual(live.judge_dialog(owner, None, False, suppressed=True)[0], "not_run")
+
+    def test_codex_dialog_avoidance_requires_exact_launch_trust(self):
+        cwd = "/scratch/linked work"
+        value = f'projects={{"{cwd}"={{trust_level="trusted"}}}}'
+        argv = ["codex", "-C", cwd, "-c", value]
+        self.assertTrue(live.codex_launch_trust({"cwd": cwd, "argv": argv}, "/scratch"))
+        for wrong in (argv[:-2], [*argv, "-c", value], [*argv[:-1], value.replace(cwd, "/other")],
+                      ["codex", "-C", "/other", "-c", value]):
+            self.assertFalse(live.codex_launch_trust({"cwd": cwd, "argv": wrong}, "/scratch"))
+        self.assertFalse(live.codex_launch_trust({"cwd": cwd, "argv": argv}, "/elsewhere"))
+        self.assertEqual(live.Harness.attach(None, "codex", "t3").dialogs, [["Trust and continue", []]])
+        self.assertEqual(live.Harness.attach(None, "codex", "t1", operator=True).dialogs,
+                         [["Trust and continue", ["enter"]]])
 
     def test_blocked(self):
         note = {"about": "lead-dev", "term": "t3", "outcome": "delivered"}
