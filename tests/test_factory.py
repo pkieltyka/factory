@@ -2573,7 +2573,8 @@ class ReplaceTests(TeamCase):
                 code, out, err = self.say(self.operator, "lead-dev", "--replaces", str(old), "correction")
                 self.assertEqual((code, out), (2, ""), err)
                 self.assertIn(os.strerror(number), err)
-                self.assertIn(f"this command needs write access to Factory's state directory at {self.state_dir}", err)
+                self.assertIn(f"this command needs read and write access to Factory's state directory at"
+                              f" {self.state_dir} and its files", err)
                 self.assertNotIn("30 s", err)
                 self.assertEqual(self.log.path.read_bytes(), before)
 
@@ -6572,7 +6573,8 @@ class StateAccessTests(TeamCase):
         return patch.object(factory, "private_open", denied)
 
     def assert_access(self, output, number=errno.EROFS):
-        self.assertIn(f"this command needs write access to Factory's state directory at {self.state_dir}", output)
+        self.assertIn(f"this command needs read and write access to Factory's state directory at"
+                      f" {self.state_dir} and its files", output)
         self.assertIn(os.strerror(number), output)
         self.assertNotIn("Traceback", output)
         self.assertNotIn("Check the disk", output)
@@ -6612,6 +6614,19 @@ class StateAccessTests(TeamCase):
         self.assertIn("nothing dropped:", err)
         self.assertNotIn("may be incomplete", err)
         self.assert_access(err, errno.EACCES)
+        self.assertEqual(self.log.path.read_bytes(), before)
+
+    def test_down_leaves_the_member_running_when_the_log_cannot_be_read(self):
+        self.add("lead-dev", "still waiting")
+        before = self.log.path.read_bytes()
+        with self.deny_open(factory.Log.LOG, read=True):
+            code, out, err = self.cmd(self.operator, "down", "lead-dev")
+        self.assertEqual(code, 1, out + err)
+        self.assert_access(out, errno.EACCES)
+        self.assertIn(factory.Log.LOG, out)
+        self.assertIn("members left running", out)
+        self.assertFalse(self.fake.calls("terminal.kill"))
+        self.assertEqual(self.hc.get(self.term)["state"], "live")
         self.assertEqual(self.log.path.read_bytes(), before)
 
     def test_drop_keeps_report_for_each_copy_after_read_only_failure(self):

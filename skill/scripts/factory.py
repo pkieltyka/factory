@@ -102,7 +102,7 @@ def state_access_error(state, error):
             access = error
         error = error.__cause__
     if state is not None and access is not None:
-        return f"this command needs write access to Factory's state directory at {state} ({access})"
+        return f"this command needs read and write access to Factory's state directory at {state} and its files ({access})"
     return None
 
 

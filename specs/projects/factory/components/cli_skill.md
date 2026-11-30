@@ -49,7 +49,7 @@ Removed: `wait`, `prompt`, `continue`, `up --restart`, `up --no-brief`, `wait --
 
 When `up` starts or resumes any member, it prints one reminder to read `references/leading.md` before the first assignment and wait for each started member's ready or pickup report. Delivery of the brief and receipt of the report are separate events.
 
-`up`, `down`, `cancel`, `release`, `say` and `drop` need write access to Factory's state directory. Permission and read-only failures name the directory and the error. A refusal at the first lifecycle lock leaves the team unchanged. If an operation has already begun, use its reported outcomes and check status or inbox before retrying.
+`up`, `down`, `cancel`, `release`, `say` and `drop` need read and write access to Factory's state directory and its files. Permission and read-only failures name the directory and the error. A refusal at the first lifecycle lock leaves the team unchanged. If an operation has already begun, use its reported outcomes and check status or inbox before retrying.
 
 ### `say`
 
