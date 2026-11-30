@@ -2849,6 +2849,21 @@ def ensure_keeper(cfg, state, hc, view, force=False):
         return _wait_for_beat(log.state, hc, terminal)
 
 
+def require_current_keeper(cfg, state, hc, view):
+    """qa1_b_replace_cancel.md §3.6: a replacement (or a hold) is stored only once the keeper that serves the team
+    runs this script's version. ensure_keeper returns any healthy keeper, and an older one serves for up to 30 s
+    after an update; it knows nothing of replaces. A stopped team passes: its next keeper starts from this script.
+    Raises Problem (nothing stored) otherwise."""
+    retry = "it replaces itself within about 30 s; run this command again then"
+    try:
+        term = ensure_keeper(cfg, state, hc, view)
+        beat = read_beat(state) if term is not None else None
+    except (Problem, HcDown, HcError, OSError, LogDamage) as error:
+        raise Problem(f"the keeper could not be checked ({error})", retry) from error
+    if term is not None and (beat is None or beat[2] != term or beat[1] != VERSION):
+        raise Problem(f"the keeper still runs Factory {beat[1] if beat else 'of an unknown version'}", retry)
+
+
 # ================================================================ layout (launch_layout.md §5)
 
 def new_id(prefix):
@@ -3268,8 +3283,17 @@ def cmd_drop(args):
     except (LogDamage, ValueError) as error:            # ValueError: judged again on the log under the lock
         refuse(str(error))
     except (NotStored, OSError) as error:
-        print(f"the drop may be incomplete: {error}. Check {factory_command('inbox', '--for', target or caller)}"
-              " before dropping again.", file=sys.stderr)
+        print(f"the drop may be incomplete: {error}. Check each copy before dropping again:", file=sys.stderr)
+        with contextlib.suppress(LogDamage, OSError):
+            box = log.read_box()[1]                  # else the box as drop_queued left it, its writes applied
+        mine = f"dropped by @{caller}"
+        lines, _ = drop_lines(box, numbers, {(n, r) for n in numbers for r in names
+                                             if box.outcome(n, r).get("why") == mine}, target)
+        print("\n".join(lines))
+        for r in names:                              # enough rows to reach the oldest named copy
+            oldest = min(n for n in numbers if r in box.msgs[n]["to"])
+            count = sum(1 for i, m in box.msgs.items() if i >= oldest and r in m["to"])
+            print(f"@{r}: {factory_command('inbox', '--for', r, count)}")
         sys.exit(1)
     lines, done = drop_lines(box, numbers, set(dropped), target)
     print("\n".join(lines))
@@ -3383,6 +3407,10 @@ def cmd_say(args):
     if numbers:
         if min(numbers) < 1:
             refuse(f"message {min(numbers)} does not exist")
+        try:
+            require_current_keeper(cfg, state, hc, view)
+        except Problem as error:
+            refuse(f"{error.what}; {error.fix}")
         try:
             guard = (log.read_box()[1], lambda box: replace_problem(box, numbers, sender, operator, names))
         except (LogDamage, OSError) as error:

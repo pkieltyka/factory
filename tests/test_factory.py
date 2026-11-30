@@ -1949,6 +1949,8 @@ class ReplaceTests(TeamCase):
         super().setUp()
         self.operator, _ = self.terminal("operator", kind="operator")
         self.fake.set_status(self.operator, "idle", app="claude-code")
+        self.beat = (1, factory.VERSION, "keeper", 0.0)       # the serving keeper runs this script (§3.6)
+        self.enterContext(patch.object(factory, "read_beat", lambda state: self.beat))
 
     def deliver(self):
         for _ in range(2):
@@ -2096,11 +2098,12 @@ class ReplaceTests(TeamCase):
             (None, ["lead-dev", "x", "--replaces", str(to_reviewer)], f"message {to_reviewer} did not go to @lead-dev"),
             (None, ["lead-dev", "x", "--replaces", str(by_pm), "--replaces", "999"], "message 999 does not exist"),
         )
+        self.deliver()                                              # settle the queue: only say may write below
         for caller, argv, reason in cases:
             draft.write_text("correction")
             before = self.log.path.read_bytes()
-            with self.subTest(reason=reason):
-                status, out, err = self.send(*argv, caller=caller)
+            with self.subTest(reason=reason), patch.object(factory, "ensure_keeper", return_value="keeper"):
+                status, out, err = self.say(caller or self.operator, *argv)
                 self.assertEqual((status, out), (2, ""), err)
                 self.assertEqual(err.strip(), f"nothing sent: {reason}")
                 self.assertEqual(self.log.path.read_bytes(), before)
@@ -2136,6 +2139,58 @@ class ReplaceTests(TeamCase):
         self.assertEqual((status, out), (2, ""), err)
         self.assertEqual(err.strip(), f"nothing sent: message {old} does not exist")
         self.assertEqual(self.log.path.read_bytes(), b"")
+
+    def test_replace_refused_while_an_older_keeper_serves(self):
+        """§3.6 (architect-2 at abde3ca): an older keeper knows nothing of replaces, so nothing is stored."""
+        term = self.member(app="codex", status="working")
+        old = self.ident(self.send("lead-dev", "first")[1])
+        self.beat = (1, "0123456789ab", "keeper", 0.0)
+        before = self.log.path.read_bytes()
+        status, out, err = self.send("lead-dev", "second", "--replaces", str(old))
+        self.assertEqual((status, out), (2, ""), err)
+        self.assertEqual(err.strip(), "nothing sent: the keeper still runs Factory 0123456789ab; it replaces itself"
+                                      " within about 30 s; run this command again then")
+        self.assertEqual(self.log.path.read_bytes(), before)
+        self.fake.set_status(term, "idle", app="codex")
+        self.deliver()
+        self.assertEqual(self.inputs(term, None), [self.wire(old)])   # nothing was promised, the old copy stands
+
+    def test_replace_accepted_once_the_new_keeper_serves(self):
+        term = self.member(app="codex", status="working")
+        old = self.ident(self.send("lead-dev", "first")[1])
+        self.beat = (1, "0123456789ab", "keeper", 0.0)
+        self.assertEqual(self.send("lead-dev", "second", "--replaces", str(old))[0], 2)
+        self.beat = (2, factory.VERSION, "keeper", 0.0)             # the keeper replaced itself
+        status, out, err = self.send("lead-dev", "second", "--replaces", str(old))
+        self.assertEqual(status, 0, err)
+        new = self.ident(out)
+        self.fake.set_status(term, "idle", app="codex")
+        self.deliver()
+        self.assertEqual(self.inputs(term, None), [self.wire(new)])
+
+    def test_replace_accepted_on_a_stopped_team(self):
+        self.member(app="codex", status="working")
+        old = self.add("lead-dev", "first")
+        self.beat = None
+        with patch.object(factory, "ensure_keeper", return_value=None):
+            status, out, err = self.say(self.operator, "lead-dev", "second", "--replaces", str(old))
+        self.assertEqual(status, 0, err)
+        self.assertIn(f"message {old} for @lead-dev: was still waiting; it will not be delivered", out)
+
+    def test_replace_refused_when_the_keeper_cannot_be_checked(self):
+        self.member(app="codex", status="working")
+        old = self.add("lead-dev", "first")
+        before = self.log.path.read_bytes()
+        for failure in (factory.HcDown(False, "socket gone"), factory.Problem("startup failed", "x")):
+            with self.subTest(failure=failure), patch.object(factory, "ensure_keeper", side_effect=failure):
+                status, out, err = self.say(self.operator, "lead-dev", "second", "--replaces", str(old))
+            self.assertEqual((status, out), (2, ""))
+            self.assertTrue(err.startswith("nothing sent: the keeper could not be checked ("), err)
+            self.assertEqual(self.log.path.read_bytes(), before)
+        self.beat = (1, factory.VERSION, "t999", 0.0)               # a beat for another terminal
+        with patch.object(factory, "ensure_keeper", return_value="keeper"):
+            self.assertEqual(self.say(self.operator, "lead-dev", "x", "--replaces", str(old))[0], 2)
+        self.assertEqual(self.log.path.read_bytes(), before)
 
     def test_replace_survives_keeper_restart(self):
         term = self.member(app="codex", status="working")
@@ -2260,6 +2315,34 @@ class ReplaceTests(TeamCase):
         code, out, err = self.drop(str(both), "--for", "")
         self.assertEqual((code, out, err.strip()), (2, "", "nothing dropped: give a recipient name with --for"))
         self.assertEqual(self.log.path.read_bytes(), before)
+
+    def test_drop_partial_write_names_each_copy_and_its_inbox(self):
+        """architect-2 at abde3ca: the second append of a two-message drop fails; the line names each recipient's
+        copies and an inbox count that reaches them."""
+        self.member(app="codex", status="working")
+        self.member("reviewer", app="codex", status="working")
+        first = self.ident(self.send("lead-dev", "first")[1])
+        second = self.ident(self.send("lead-dev", "reviewer", "second")[1])
+        for text in ("newer one", "newer two", "newer three"):
+            self.send("lead-dev", text)
+        append, calls = factory.Log._append, []
+
+        def fail_second(log, line):
+            if json.loads(line).get("o") == "dropped":
+                calls.append(line)
+                if len(calls) == 2:
+                    raise OSError("disk full")
+            return append(log, line)
+
+        with patch.object(factory.Log, "_append", fail_second):
+            code, out, err = self.drop(str(first), str(second))
+        self.assertEqual(code, 1)
+        self.assertIn("the drop may be incomplete: disk full", err)
+        self.assertEqual(out.splitlines(), [f"message {first} for @lead-dev: dropped",
+                                            f"message {second} for @lead-dev: not dropped (queued (waiting))",
+                                            f"message {second} for @reviewer: not dropped (queued (busy))",
+                                            f"@lead-dev: {factory.factory_command('inbox', '--for', 'lead-dev', 5)}",
+                                            f"@reviewer: {factory.factory_command('inbox', '--for', 'reviewer', 1)}"])
 
     def test_drop_judged_on_the_log_under_the_lock(self):
         self.member(app="codex", status="working")

@@ -106,11 +106,25 @@ After the usual outcome lines, read the log once more and print one line for eac
 | `unconfirmed` | `message N for @r: delivery unconfirmed, it may have arrived; message B tells @r it replaces it` |
 | `dropped` for another reason | `message N for @r: was already dropped (<why>)` |
 
-"It will not be delivered" is true from the moment B is committed, because of §3.2 rule 1; the keeper writes the `dropped` record on its next loop.
+"It will not be delivered" is true from the moment B is committed, because of §3.2 rule 1 and §3.6; the keeper writes the `dropped` record on its next loop.
 
 ### 3.5 `inbox`
 
 A owns the row header. B adds, after the outcome word: the reason of a `dropped` copy (`dropped (replaced by message 223)`); `replaced by message 223, not delivered` in place of `queued (…)` for a waiting copy the keeper has not swept yet; and `; replaces 219` on a row whose message replaces one that went to this recipient.
+
+### 3.6 Only with a keeper that knows the rule
+
+A keeper started before this change knows nothing of `replaces` or `held`, and it keeps serving for up to 30 s after a new `factory.py` is installed: `ensure_keeper` (line 2600) returns any healthy keeper whatever its version, and the keeper compares versions itself every 30 s (`_check_version`, line 2057), then drains and replaces itself. In that interval it would claim a replaced copy, or deliver to a held member. (Found by architect-2 on `abde3ca`; this plan's first text wrongly said `ensure_keeper` replaces a keeper of another version.)
+
+```python
+def require_current_keeper(cfg, state, hc, view) -> None
+    # ensure_keeper, then: no keeper because the team is stopped (None) is fine, the next one starts from this
+    # script. Otherwise the keeper's beat must name this terminal and this script's VERSION (read_beat).
+    # If not, or if ensure_keeper raises: Problem("the keeper still runs Factory <its version>, or could not be
+    # checked (<error>)", "it replaces itself within about 30 s; run this command again then").
+```
+
+`say` with `--replaces` calls it **before** `Log.add`: a refusal is `nothing sent: …`, exit 2, nothing stored. `cancel` and `down --cancel` call it before `set_held`: exit 2, nothing changed. A plain `say`, `drop` and `release` do not need it: they rely on nothing an older keeper lacks (`drop` writes `dropped` itself, and a final outcome is honoured by every version; `release` only removes a hold).
 
 ## 4. Drop
 
@@ -154,7 +168,7 @@ A message **passes a hold** when its `kind` is `brief`, or it is the cancel noti
 - **So is the stop drop.** M1's drop of a stopped member's queue goes through `drop_queued(box, [name], why="stopped by down", keep_held=True)`, not per-copy records, so a tick with a stale view cannot destroy a queue that `down --cancel` just held.
 - `settle_refusal` (line 1612): when the claimed terminal is in `stopped` and the recipient is in `held`, the copy goes back to `queued`, why `held`, not `dropped`.
 - `quiet_now` (line 1847) takes `held` and passes `held=name in held` to `decide`; `_true_in` passes it on. Without it a held head would decide `send` and the team would never count as quiet.
-- `QUEUE_REASONS` (line 572) gains `"held"`. Only the keeper writes it, so no older reader of the log remains when it first appears; `cancel` and `release` call `ensure_keeper`, which replaces a keeper of another version.
+- `QUEUE_REASONS` (line 572) gains `"held"`. Only a keeper of this version writes it, and a hold is set only once such a keeper serves (§3.6), so no older reader of the log remains when the reason first appears.
 - **The held note.** `Keeper._held_notes(view)`, called beside `_member_notes`: for each held member whose terminal is live and `idle` or `done`, with at least one waiting ordinary copy, and with no committed note whose `meta` is `{"what": "held", "about": name, "since": <the hold's time>}`: once that has been true for `cfg.quiet_grace` seconds on this keeper's clock, add a note to the operator with that `meta`:
 
   ```text
@@ -165,10 +179,10 @@ A message **passes a hold** when its `kind` is `brief`, or it is the cancel noti
 
 ### 5.3 `cancel NAME [TEXT | --file PATH]`
 
-One member per call: positional `name`, optional positional `reason`, `--file`. Run from the operator's pane (as `_down` checks, line 4477); holds `lifecycle_lock`. Refuse with exit 2 and change nothing when the name is not a member, or has no live terminal or is `gone`: `@x is not running; to hold its queue run <down x --cancel>`. The reason is read as `_say_payload` reads a message.
+One member per call: positional `name`, optional positional `reason`, `--file`. Run from the operator's pane (as `_down` checks, line 4477); holds `lifecycle_lock`. Refuse with exit 2 and change nothing when the name is not a member, or has no live terminal or is `gone` (`@x is not running; to hold its queue run <down x --cancel>`), or when `require_current_keeper` refuses (§3.6). The reason is read as `_say_payload` reads a message.
 
 1. `set_held(state, [name], True)`. From here nothing ordinary is claimed for it.
-2. `ensure_keeper`.
+2. (The keeper is running and current: §3.6 checked it before step 1.)
 3. Read the box and the member's terminal. Note the copies to it that are `sending` (claimed before the hold) and, if its state is `working` at turn T, the IDs `delivered` to this terminal at turn T.
 4. Only if the state is `working`: `hc.interrupt(term, 5)`, then read the terminal again. **The turn ended** when `hc` did not report `still_working` or `unknown`, the state is no longer `working` and `turn > T`. `hc` returns `stopped` for an idle terminal too (measured on 0.1.20), so its word alone is not used.
 5. `log.add(operator, [name], cancel_text(...), kind="say", meta={"what": "cancel"})`, then `wait_outcomes`.
@@ -212,7 +226,7 @@ Send <operator> a report with the say command in your standing instructions: wha
 
 ### 5.4 `down [NAME...] --cancel`, `up`, `brief --send`
 
-- `down --cancel` (parser at line 4819): `set_held` for the selected names before any stop. `_down` (line 4515) calls `drop_queued(..., keep_held=True)`, with or without `--cancel` on this call: **a hold always keeps the queue.** For a held member the line is `stopped @x (was working); K queued messages held (<release x> or <drop N...>)`.
+- `down --cancel` (parser at line 4819): `require_current_keeper` (§3.6), then `set_held` for the selected names before any stop. `_down` (line 4515) calls `drop_queued(..., keep_held=True)`, with or without `--cancel` on this call: **a hold always keeps the queue.** For a held member the line is `stopped @x (was working); K queued messages held (<release x> or <drop N...>)`.
 - `say` to a stopped member is refused as today, held or not.
 - `closings(operator)` (line 4016) returns two more texts:
 
@@ -276,6 +290,7 @@ Two pull requests: steps 1–3 close #243, steps 4–6 close #244. Every test be
    - `test_replace_several_numbers_one_lead_line`; `test_repeated_number_stored_once`
    - `test_replace_refused_for_other_sender`, `..._for_brief_and_note`, `..._unknown_id`, `..._no_shared_recipient`; `test_one_bad_number_stores_nothing`; `test_operator_may_replace_any_say`
    - `test_replace_survives_keeper_restart` (restart between the replacing `say` and the next tick)
+   - `test_replace_refused_while_an_older_keeper_serves` (a healthy keeper whose beat names another version: nothing is stored, the old copy is delivered as before); `test_replace_accepted_once_the_new_keeper_serves`; `test_replace_accepted_on_a_stopped_team`; `test_replace_refused_when_the_keeper_cannot_be_checked`
    - `test_replace_inside_a_batch` (a between-turns recipient with A, B replacing A, and C waiting gets B and C in one turn, never A)
    - `test_say_replaces_lines` (one case per row of §3.4, and the failed read); `test_inbox_shows_replaced_and_replaces`
 3. **`drop`.** `test_drop_one_waiting_copy_keeps_the_rest`; `test_drop_reports_delivered_and_in_flight_as_not_dropped`; `test_drop_for_one_recipient`; `test_drop_refused_for_other_sender`.
@@ -295,6 +310,7 @@ Two pull requests: steps 1–3 close #243, steps 4–6 close #244. Every test be
    - `test_cancel_between_turns_notice_waits_busy_when_turn_did_not_end`
    - `test_cancel_lists_messages_delivered_in_the_stopped_turn_and_in_flight`
    - `test_cancel_notice_not_stored_keeps_hold_and_says_resend`; `test_cancel_notice_uncertain_append_or_lost_reply_keeps_id_and_suggests_no_resend`; `test_cancel_again_resends_notice_without_a_second_press_when_idle`
+   - `test_cancel_and_down_cancel_refused_while_an_older_keeper_serves` (nothing held, nothing pressed, nobody stopped)
    - `test_cancel_refused_for_stopped_member`; `test_cancel_only_from_operator_pane`; `test_cancel_reason_inline_and_from_file`
    - `test_down_cancel_keeps_queue`; `test_plain_down_of_held_member_keeps_queue`; `test_plain_down_still_drops` (unchanged behaviour); `test_say_to_stopped_held_member_is_refused`
    - `test_up_after_down_cancel_sends_cancelled_closing`; `test_up_fresh_after_cancel_sends_cancelled_fresh_closing_and_stays_held`; `test_failed_resume_of_held_member_falls_back_to_cancelled_fresh`; `test_plain_resume_keeps_pickup_text`
@@ -329,4 +345,5 @@ A harness whose `cancel-stop` shows the turn did not end is listed on its qualif
 - **"Its turn ended" does not say why.** A turn that finished by itself in that window looks the same; the line says so.
 - **A stopped turn can leave a command running** (Codex says so in its `turn_aborted` text). Factory does not look for it; the operator is told to.
 - **`cancel` holds the lifecycle lock for up to the 5 s watch.** Accepted: it is an operator command.
+- **For up to about 30 s after Factory is updated, `say --replaces`, `cancel` and `down --cancel` refuse** and ask to be run again (§3.6). Accepted: it happens once per update.
 - **A downgrade to a Factory that does not know `held`** would refuse the log. Not handled; v2 has no release yet.

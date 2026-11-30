@@ -68,6 +68,7 @@ Refusals exit 2 and print `nothing sent: <reason>`. A storage failure has the di
 | `--replaces N`: N is a brief or a note | `message N is a brief; only a message sent with say can be replaced` (or `is a Factory note; …`) |
 | `--replaces N`: the caller is neither N's sender nor the operator | `message N was sent by @x; only @x or @<operator> can replace it` |
 | `--replaces N`: none of N's recipients gets the new message | `message N did not go to @a, @b` |
+| `--replaces`: the serving keeper runs another Factory version, or cannot be checked (`require_current_keeper`, checked before anything is stored; a stopped team passes) | `the keeper still runs Factory X; it replaces itself within about 30 s; run this command again then` (or `the keeper could not be checked (…)`) |
 
 The `--replaces` checks run on the log refreshed under the write lock (`Log.add`'s guard); one bad number stores nothing. After the outcome lines, `say` prints one line per recipient of each replaced message ([functional_spec.md](../functional_spec.md) §8.8); if that read fails: `message M is stored; what it replaced could not be read: <error>`. Exit codes do not change.
 
@@ -83,7 +84,7 @@ Names are split on spaces and commas, `@` stripped, duplicates removed; `all` ex
 
 ### `drop`
 
-`drop N [N…] [--for NAME]` from a team pane: the caller is its `factory.member` label (operator or member). Refusals print `nothing dropped: <reason>` and exit 2: the first three `--replaces` reasons above (with "dropped" and "drop"), and with `--for` `message N did not go to @NAME`. `Log.drop_queued(box, recipients, why="dropped by @<caller>", ids=…, guard=…)` judges them again on the log under its lock and drops only the copies still `queued`. Then one line per named copy, from the refreshed box: `message N for @r: dropped`, or `already delivered`, `being delivered: not stopped`, `delivery unconfirmed`, `already dropped (<why>)`. A storage error prints that the drop may be incomplete, with the `inbox` command, and exits 1. A managed message file is left for `up`'s leftover report, as after `down`.
+`drop N [N…] [--for NAME]` from a team pane: the caller is its `factory.member` label (operator or member). Refusals print `nothing dropped: <reason>` and exit 2: the first three `--replaces` reasons above (with "dropped" and "drop"), and with `--for` `message N did not go to @NAME`. `Log.drop_queued(box, recipients, why="dropped by @<caller>", ids=…, guard=…)` judges them again on the log under its lock and drops only the copies still `queued`. Then one line per named copy, from the refreshed box: `message N for @r: dropped`, or `already delivered`, `being delivered: not stopped`, `delivery unconfirmed`, `already dropped (<why>)`. A storage error prints that the drop may be incomplete, then each named copy's state from the log read again, and per recipient an `inbox --for NAME N` whose count reaches its oldest named copy, and exits 1. A managed message file is left for `up`'s leftover report, as after `down`.
 
 Output and exit code:
 
