@@ -5680,7 +5680,7 @@ def case_15(run, role, harness, adapter_class):
     subcase = "linked-replies"
     real = adapter_class is RealAdapter
     peer = _peer(role, harness)
-    team = QATeam(adapter_class, peer, {"lead-dev": harness if real else "codex", "reviewer": "codex"}, quiet_grace=25)
+    team = QATeam(adapter_class, peer, {"lead-dev": harness if real else "codex", "reviewer": "codex"}, quiet_grace=30)
     with team:
         if not _up(team, run, 15, role, harness, [subcase]):
             return
@@ -5802,7 +5802,7 @@ def case_16(run, role, harness, adapter_class):
                          f"update index to read both numbered messages. In the file {receipt}, append the tokens "
                          "following 'Deferred receipt token' from those two messages only, one per line, in ID order.")
         else:
-            wake_text = team.adapter.act_alone(f"{inbox_command} > {shlex.quote(str(receipt))}") + f"\n{task}"
+            wake_text = team.adapter.act_alone(f"{inbox_command} | tee {shlex.quote(str(receipt))}") + f"\n{task}"
         wake = _deferred_send(team, recipient, caller, wake_text)
         team.until(lambda: all(m in "\n".join(_lines(receipt)) for m in markers), 300)
         team.until(lambda: team.state(subject) in READY, 180)

@@ -1431,8 +1431,9 @@ class Log:
                 return ()                              # team.json unreadable: claim nothing; the keeper reports it
             if recipient in held and not all(passes_hold(msg) for msg in current):
                 return ()                              # held since the selection's view (#244)
-            if any(msg.get("no_wake") for msg in current) and not any(
-                    msg["kind"] == "say" and not msg.get("no_wake") for msg in current):
+            if any(msg.get("no_wake") for msg in current) and (
+                    any(passes_hold(msg) for msg in current) or not any(
+                        msg["kind"] == "say" and not msg.get("no_wake") for msg in current)):
                 return ()
             if still_eligible is not None and not all(still_eligible(msg) for msg in current):
                 return ()
@@ -1851,11 +1852,12 @@ def mark_stopped(state, terms, box):
         _write_team_file(directory, team)
 
 
-def set_held(state, names, on, guard=None):
+def set_held(state, names, on, guard=None, *, closed=None):
     """Hold members after a cancel, or release them (#244): team.json's held maps each name to when its hold began; a
     name already held keeps its time. guard: (box, check), as in Log.add: under the same lock box is refreshed and a
     problem from check(box) leaves team.json unchanged and raises ValueError. -> the new mapping."""
     log = open_log(state)
+    names = tuple(names)
     with log.locked(exclusive=True) as directory:
         team = _read_team_file(log.state, directory)
         if not team:
@@ -1867,6 +1869,22 @@ def set_held(state, names, on, guard=None):
             if problem:
                 raise ValueError(problem)
         held = dict(team.get("held") or {})
+        newly_held = set(names) - held.keys() if on else set()
+        waived_here = []
+        if newly_held:
+            if guard is None:
+                box = Box(log.path)
+                log._refresh(box)
+            waived = team.get("reply_waived", {})
+            for msg, name in reply_requests(box):
+                ident = msg["id"]
+                if (name in newly_held and ident not in waived.get(name, ()) and (ident, name) not in box.replies
+                        and box.replaced_by(ident, name) is None
+                        and box.outcome(ident, name)["o"] in ("sending", "delivered", "unconfirmed")):
+                    waived.setdefault(name, []).append(ident)
+                    waived_here.append((ident, name))
+            if waived_here:
+                team["reply_waived"] = waived
         for name in names:
             if on:
                 held.setdefault(name, utc_now())
@@ -1877,6 +1895,8 @@ def set_held(state, names, on, guard=None):
         else:
             team.pop("held", None)
         _write_team_file(directory, team)
+        if closed is not None:
+            closed.extend(waived_here)
         return held
 
 
@@ -2166,7 +2186,7 @@ def batch_prefix(messages, recipient, lead=lambda msg: ()):
 def update_prefix(box, name, updates, waking, free_bytes):
     """The queued update IDs represented individually by one closing index."""
     anchors = [msg["id"] for msg in waking if msg["kind"] == "say"]
-    if not updates or not anchors or any(msg["kind"] == "brief" for msg in waking):
+    if not updates or not anchors or any(passes_hold(msg) for msg in waking):
         return [], ""
     first = updates[0]["id"]
     command = factory_command("inbox", "--for", name, inbox_count(box, name, first))
@@ -2836,7 +2856,9 @@ class Keeper:
             updates = [msg for msg in messages if msg.get("no_wake")]
             messages = [msg for msg in messages if not msg.get("no_wake")]
             if updates and not messages and name != operator and view.state(name) == "not started":
-                self.log.drop_queued(self.box, [name], ids={msg["id"] for msg in updates})
+                dropped = self.log.drop_queued(self.box, [name], ids={msg["id"] for msg in updates}, keep_held=True)
+                for ident, _ in dropped:
+                    self._emit_outcome(self.box.msgs[ident], name, "dropped", "stopped by down")
             route, still_eligible = view, None
             batching = self._batch_mode(name, view)
             if not batching and messages and not _quiet_or_ready_note(messages[0]):
@@ -2890,7 +2912,7 @@ class Keeper:
 
     def _held_waiting(self, name):
         return [msg["id"] for msg, _ in self.box.pending(name)
-                if not passes_hold(msg) and self.box.outcome(msg["id"], name)["o"] == "queued"]
+                if not passes_hold(msg) and not msg.get("no_wake") and self.box.outcome(msg["id"], name)["o"] == "queued"]
 
     def _held_notes(self, view):
         """One note to the operator per hold whose member has sat idle with ordinary messages waiting for the quiet
@@ -2929,9 +2951,11 @@ class Keeper:
         count, notice = batch_prefix(messages, name, lead)
         waking = messages[:count]
         footer = "\n" + notice if notice else ""
-        wire_size = len(("\n".join(pane_message(msg, name, lead(msg)) for msg in waking) + footer).encode("utf-8"))
-        listed, index = update_prefix(self.box, name, updates, waking, BATCH_BYTES - wire_size)
-        selected = sorted([*waking, *listed], key=lambda msg: msg["id"])
+        selected, index = waking, ""
+        if updates:
+            wire = "\n".join(pane_message(msg, name, lead(msg)) for msg in waking) + footer
+            listed, index = update_prefix(self.box, name, updates, waking, BATCH_BYTES - len(wire.encode("utf-8")))
+            selected = sorted([*waking, *listed], key=lambda msg: msg["id"])
         if self.stop:
             return
         claimed = self.log.claim_many(self.box, name, selected, term, still_eligible=still_eligible)

@@ -2060,6 +2060,52 @@ class ReplyIntentTests(TeamCase):
         self.serve()
         self.assertEqual(self.inputs(self.lead, None), [])
 
+    def test_new_hold_waives_only_requests_that_reached_or_may_reach_this_member(self):
+        delivered, _ = self.send(self.operator, "lead-dev", "reviewer", "first question", "--needs-reply")
+        claimed = self.log.add("operator", ["lead-dev"], "claimed question", needs_reply=True)[0]
+        queued = self.log.add("operator", ["lead-dev"], "still waiting", needs_reply=True)[0]
+        box = self.log.read_box()[1]
+        self.log.out(box, claimed, "lead-dev", "sending", term=self.lead)
+        closed = []
+        with patch.object(factory, "_write_team_file", wraps=factory._write_team_file) as write:
+            factory.set_held(self.state_dir, ["lead-dev"], True, closed=closed)
+        write.assert_called_once()
+        self.assertEqual(closed, [(delivered, "lead-dev"), (claimed, "lead-dev")])
+        self.assertEqual(factory.read_team(self.state_dir)["reply_waived"], {"lead-dev": [delivered, claimed]})
+        self.log.out(box, claimed, "lead-dev", "delivered", term=self.lead, started=True, turn=3)
+        self.assertEqual(self.outcome(queued)["o"], "queued")
+        self.assertIn(f"reviewer has not sent a linked reply to #{delivered}", self.cmd(self.operator, "status")[1])
+        again = []
+        factory.set_held(self.state_dir, ["lead-dev"], True, closed=again)
+        self.assertEqual(again, [])
+        factory.set_held(self.state_dir, ["lead-dev"], False)
+        self.serve()
+        self.assertIn(f"lead-dev has not sent a linked reply to #{queued}", self.cmd(self.operator, "status")[1])
+
+    def test_mixed_unstarted_receipts_only_name_the_original_envelope(self):
+        self.fake.set_status(self.operator, "idle", app="omp")
+        self.fake.set_status(self.lead, "idle", app="omp")
+        stamped = {}
+        for name, sender, term in (("lead-dev", "operator", self.lead), ("operator", "lead-dev", self.operator)):
+            update = self.log.add(sender, [name], "indexed update", no_wake=True)[0]
+            wake = self.log.add(sender, [name], "ordinary body in composer")[0]
+            box = self.log.read_box()[1]
+            self.log.claim_many(box, name, [box.msgs[update], box.msgs[wake]], term)
+            for ident in (update, wake):
+                self.log.out(box, ident, name, "delivered", term=term, started=False, turn=self.hc.get(term)["turn"])
+            stamped[name] = update, wake
+        self.keeper.box = self.log.read_box()[1]
+        view = factory.team_view(self.hc, self.team)
+        self.keeper._unstarted_notes(view)
+        self.clock.now += factory.UNSTARTED_GRACE + 1
+        self.keeper._unstarted_notes(view)
+        notes = [m["meta"]["id"] for m in self.log.read_box()[1].msgs.values()
+                 if (m.get("meta") or {}).get("what") == "unstarted"]
+        self.assertEqual(notes, [stamped["lead-dev"][1]])
+        lines = factory.operator_unstarted(self.hc.get(self.operator), self.keeper.box, self.cfg)
+        self.assertEqual(len(lines), 1)
+        self.assertIn(f"unstarted message #{stamped['operator'][1]}", lines[0])
+
 
 @fake_only
 class ReplaceTests(TeamCase):
