@@ -578,7 +578,7 @@ LOG_KINDS = ("say", "brief", "note")
 OUTCOMES = ("sending", "delivered", "queued", "unconfirmed", "dropped")
 FINAL = ("delivered", "unconfirmed", "dropped")
 QUEUE_REASONS = ("waiting", "blocked", "not ready", "gone", "busy", "held")   # busy: a between-turns recipient is
-# working; held: its work was cancelled and the operator has not released it (#244)
+# working; held: a cancel was requested and the operator has not released it (#244)
 READ_QUEUE_REASONS = QUEUE_REASONS
 MOVES = {"sending": ("queued",), "delivered": ("sending",), "unconfirmed": ("sending",),
          "queued": ("queued", "sending"), "dropped": ("queued", "sending")}   # new outcome: allowed from these
@@ -3329,8 +3329,8 @@ def outcome_lines(outcomes, operator, sender):
         if name == operator and outcome == "queued" and record["why"] == "gone":
             line += ": operator not running; message queued"
         if outcome == "queued" and record["why"] == "held":
-            line += (f": @{name}'s work was cancelled; @{operator} decides when it gets messages"
-                     f" ({factory_command('release', name)})")
+            line += (f": a cancel was requested for @{name}, which may still be finishing its turn; its messages"
+                     f" wait until @{operator} releases it ({factory_command('release', name)})")
         if outcome == "queued" and record["why"] == "busy":    # the recipient whose turn it waits for
             line += (": Factory will deliver it when the operator's turn ends." if name == operator
                      else f": Factory will deliver it when @{name}'s turn ends.")
@@ -5703,7 +5703,7 @@ def main(argv=None):
                       help="hold their queues first: after up they report and wait, and get nothing until release")
     common(down)
 
-    cn = sub.add_parser("cancel", help="stop a member's turn, hold its queue and ask it to report and wait")
+    cn = sub.add_parser("cancel", help="hold a member's queue, press its stop key if it works, ask it to report and wait")
     cn.add_argument("name", help="the member")
     cn.add_argument("reason", nargs="?", help="why, added to the notice (or --file)")
     cn.add_argument("--file", help="read the reason from this file")

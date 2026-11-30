@@ -2634,8 +2634,10 @@ class HoldTests(TeamCase):
         with patch.object(factory, "ensure_keeper", side_effect=ensure):
             status, out, err = self.say(self.operator, "lead-dev", "work")
         self.assertEqual(status, 0, err)
-        self.assertIn("@lead-dev: queued (held): @lead-dev's work was cancelled; @operator decides when it gets"
-                      f" messages ({factory.factory_command('release', 'lead-dev')})", out)
+        self.assertIn("@lead-dev: queued (held): a cancel was requested for @lead-dev, which may still be finishing its"
+                      f" turn; its messages wait until @operator releases it ({factory.factory_command('release', 'lead-dev')})",
+                      out)
+        self.assertNotIn("cancelled", out)                            # held is a request, not a confirmed stop
 
     def test_status_and_quiet_text_name_held_members(self):
         self.member()
@@ -5413,6 +5415,9 @@ class CancelTests(TeamCase):
             code, out, _ = self.cmd(self.operator, "cancel", "lead-dev")
         self.assertEqual(code, 1)
         self.assertIn("could not confirm its turn ended (hc is not reachable: socket gone)", out)
+        code, out, _ = self.cmd(self.operator, "say", "lead-dev", "more work")   # @reviewer on #262: no claim
+        self.assertIn("queued (held): a cancel was requested for @lead-dev, which may still be finishing its turn", out)
+        self.assertNotIn("cancelled", out)
 
     def test_cancel_blocked_or_idle_member_presses_nothing(self):
         code, out, _ = self.cmd(self.operator, "cancel", "lead-dev")
@@ -5424,6 +5429,9 @@ class CancelTests(TeamCase):
         self.assertIn("@lead-dev: is blocked on a dialog; Factory pressed nothing. Answer or dismiss it in its pane",
                       out)
         self.assertEqual(self.interrupts(), [])
+        code, out, _ = self.cmd(self.operator, "say", "lead-dev", "more work")   # still no claim that it stopped
+        self.assertIn("a cancel was requested for @lead-dev, which may still be finishing its turn", out)
+        self.assertNotIn("cancelled", out)
 
     def test_cancel_between_turns_notice_waits_busy_when_turn_did_not_end(self):
         self.fake.set_status(self.term, "working", app="codex")
@@ -10577,6 +10585,8 @@ class SkillTextTests(unittest.TestCase):
         for text in (skill, leading):
             for command in ("factory.py cancel NAME", "factory.py down NAME --cancel", "factory.py release NAME"):
                 self.assertIn(command, text)
+        for text in (skill, leading):                                 # @reviewer on #262: no promised stop
+            self.assertIn("may not end the turn", text)
         first = factory.cancel_text("operator", None, []).splitlines()[0]
         self.assertIn(first.split(".")[0], member)
         self.assertIn("queued (held)", member)

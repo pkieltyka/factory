@@ -38,7 +38,7 @@ Durable storage for every message and every per-recipient outcome (§8.5–8.7):
 |---|---|---|
 | `id`, `to` | int, str | A committed message and one of its recipients |
 | `o` | str | `sending`, `delivered`, `queued`, `unconfirmed` or `dropped` |
-| `why` | str or absent | `queued`: `waiting`, `blocked`, `not ready`, `gone`, `busy` or `held` (the member's work was cancelled and the operator has not released it, #244; only a keeper of that version writes it). `unconfirmed` and `dropped`: a short reason (`dropped by @<caller>` from `drop` and `release --drop-queued`) |
+| `why` | str or absent | `queued`: `waiting`, `blocked`, `not ready`, `gone`, `busy` or `held` (a cancel was requested for the member and the operator has not released it, #244; only a keeper of that version writes it). `unconfirmed` and `dropped`: a short reason (`dropped by @<caller>` from `drop` and `release --drop-queued`) |
 | `term` | str or absent | Terminal ID the send went to |
 | `started`, `turn` | bool or null, int | `delivered` only, from `hc`'s result; both required there, with `term`. `sending` requires `term` |
 
