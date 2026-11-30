@@ -1984,6 +1984,7 @@ class ReplyIntentTests(TeamCase):
         self.reviewer, _ = self.terminal("reviewer")
         self.briefed("lead-dev", self.lead)
         self.briefed("reviewer", self.reviewer)
+        self.original_ensure_keeper = factory.ensure_keeper
         self.beat = (1, factory.VERSION, "keeper", 0.0)
         self.enterContext(patch.object(factory, "read_beat", lambda state: self.beat))
         self.enterContext(patch.object(factory, "ensure_keeper", side_effect=self.serve))
@@ -2106,6 +2107,62 @@ class ReplyIntentTests(TeamCase):
         lines = factory.operator_unstarted(self.hc.get(self.operator), self.keeper.box, self.cfg)
         self.assertEqual(len(lines), 1)
         self.assertIn(f"unstarted message #{stamped['operator'][1]}", lines[0])
+
+    def test_waiver_between_selection_and_claim_changes_only_that_copys_lead(self):
+        question = self.log.add("operator", ["lead-dev", "reviewer"], "Keep this authored body.", needs_reply=True)[0]
+        claim = self.keeper.log.claim_many
+
+        def waive_before_claim(box, name, *args, **kwargs):
+            if name == "lead-dev":
+                self.assertEqual(self.cmd(self.operator, "waive-reply", str(question), "--for", name)[0], 0)
+            return claim(box, name, *args, **kwargs)
+
+        with patch.object(self.keeper.log, "claim_many", side_effect=waive_before_claim):
+            self.keeper.tick()
+        self.assertEqual(self.outcome(question)["o"], "queued")
+        self.run_jobs()
+        self.serve()
+        for name, term in (("lead-dev", self.lead), ("reviewer", self.reviewer)):
+            wire, = self.inputs(term, None)
+            inbox = self.cmd(term, "inbox")[1]
+            self.assertIn("Keep this authored body.", wire)
+            self.assertEqual("Reply requested by operator" in wire, name == "reviewer")
+            self.assertEqual("Reply requested by operator" in inbox, name == "reviewer")
+
+    def test_stopped_team_rejects_deferred_update_until_its_old_keeper_leaves(self):
+        factory.update_team(self.state_dir, up=False)
+        old, _ = self.terminal("keeper", kind="keeper")
+        self.beat = (1, "old-version", old, 0.0)
+        draft = self.draft("routine update")
+        before = self.log.path.read_bytes()
+        runs = self.fake.calls("terminal.run")
+        with patch.object(factory, "ensure_keeper", self.original_ensure_keeper):
+            code, out, err = self.say(self.lead, "operator", "--file", draft, "--no-wake")
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn("old-version", err)
+            self.assertEqual(self.log.path.read_bytes(), before)
+            self.fake.finish(old)
+            ident, _ = self.send(self.lead, "operator", "--file", draft, "--no-wake")
+        self.assertEqual(self.outcome(ident, "operator")["o"], "queued")
+        self.assertEqual(self.fake.calls("terminal.run"), runs)
+
+    def test_down_reconciles_a_concurrent_drop_and_retains_held_updates(self):
+        first = self.add("lead-dev", "drop this", no_wake=True)
+        second = self.add("reviewer", "keep this", no_wake=True)
+        factory.set_held(self.state_dir, ["reviewer"], True)
+        mark = factory.mark_stopped
+
+        def mark_then_tick(*args):
+            mark(*args)
+            self.serve()
+
+        with patch.object(factory, "mark_stopped", side_effect=mark_then_tick):
+            code, out, err = self.cmd(self.operator, "down", "lead-dev", "reviewer")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(out.count(f"dropped deferred update #{first} for lead-dev"), 1)
+        self.assertIn(f"deferred update #{second} for reviewer: queued (held)", out)
+        self.assertEqual(self.outcome(first)["o"], "dropped")
+        self.assertEqual(self.outcome(second, "reviewer")["o"], "queued")
 
 
 @fake_only

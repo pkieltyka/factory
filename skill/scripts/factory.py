@@ -1415,8 +1415,8 @@ class Log:
             return current
         return None
 
-    def claim_many(self, box, recipient, messages, term, *, still_eligible=None):
-        """Claim a whole selection before typing anything. Return the validated message records in order."""
+    def claim_many(self, box, recipient, messages, term, *, still_eligible=None, request_waivers=None):
+        """Claim a whole selection. Return the delivery copies in order, with any waived reply flag removed."""
         ids = [msg["id"] for msg in messages]
         if ids != sorted(set(ids)):
             raise ValueError("claim IDs must be distinct and ordered")
@@ -1426,11 +1426,15 @@ class Log:
             if any(msg is None or box.replaced_by(msg["id"], recipient) is not None for msg in current):
                 return ()   # changed, claimed or replaced (#243) since the selection: select again next tick
             try:
-                held = _held_in(self, directory)
+                team = _read_team_file(self.state, directory)
             except Problem:
                 return ()                              # team.json unreadable: claim nothing; the keeper reports it
-            if recipient in held and not all(passes_hold(msg) for msg in current):
+            if recipient in (team.get("held") or {}) and not all(passes_hold(msg) for msg in current):
                 return ()                              # held since the selection's view (#244)
+            waived = set(team.get("reply_waived", {}).get(recipient, ()))
+            changed_waivers = waived ^ request_waivers if request_waivers is not None else ()
+            if any(msg.get("needs_reply") and msg["id"] in changed_waivers for msg in current):
+                return ()                              # choose and size the same reply leads on the next tick
             if any(msg.get("no_wake") for msg in current) and (
                     any(passes_hold(msg) for msg in current) or not any(
                         msg["kind"] == "say" and not msg.get("no_wake") for msg in current)):
@@ -1441,7 +1445,10 @@ class Log:
                 rec = self._check_out(box, ident, recipient, "sending", {"term": term})
                 if not self._out_locked(box, rec):
                     raise NotStored(False, f"claim of message {ident} for {recipient} did not write")
-            return current
+            if not waived:
+                return current
+            return tuple({k: v for k, v in msg.items() if k != "needs_reply"} if msg["id"] in waived else msg
+                         for msg in current)
 
     def drop_selected(self, box, message, recipient, reason):
         """Drop a queued copy only if it is still the message the keeper selected."""
@@ -2100,12 +2107,12 @@ def message_header(msg, recipient):
     return f"{prefix}[message {msg['id']}{sender} | to {recipient} | sent {msg['at']}]"
 
 
-def reply_lead(msg, recipient, state):
+def reply_lead(msg, recipient, state, waived=()):
     lines = []
     if numbers := msg.get("reply_to"):
         subject = "message" if len(numbers) == 1 else "messages"
         lines.append(f"Reply to {subject} {', '.join(map(str, numbers))}.")
-    if msg.get("needs_reply"):
+    if msg.get("needs_reply") and msg["id"] not in waived:
         sender, ident = msg["from"], msg["id"]
         draft = f"reply-{ident}.md"
         if state is not None:
@@ -2944,9 +2951,10 @@ class Keeper:
 
     def _claim(self, messages, name, term, cond=None, *, still_eligible=None, updates=()):
         state = None if name == self.cfg.operator["name"] else self.state
+        waived = set(self.team.get("reply_waived", {}).get(name, ()))
 
         def lead(msg):
-            return replace_lead(msg, name, self.box) + reply_lead(msg, name, state)
+            return replace_lead(msg, name, self.box) + reply_lead(msg, name, state, waived)
 
         count, notice = batch_prefix(messages, name, lead)
         waking = messages[:count]
@@ -2958,7 +2966,8 @@ class Keeper:
             selected = sorted([*waking, *listed], key=lambda msg: msg["id"])
         if self.stop:
             return
-        claimed = self.log.claim_many(self.box, name, selected, term, still_eligible=still_eligible)
+        claimed = self.log.claim_many(self.box, name, selected, term, still_eligible=still_eligible,
+                                      request_waivers=waived)
         if not claimed or self.stop:
             return
         wire = "\n".join(pane_message(msg, name, lead(msg)) for msg in claimed if not msg.get("no_wake"))
@@ -3220,11 +3229,14 @@ def ensure_keeper(cfg, state, hc, view, force=False):
 def require_current_keeper(cfg, state, hc, view):
     """qa1_b_replace_cancel.md §3.6: a replacement (or a hold) is stored only once the keeper that serves the team
     runs this script's version. ensure_keeper returns any healthy keeper, and an older one serves for up to 30 s
-    after an update; it knows nothing of replaces. A stopped team passes: its next keeper starts from this script.
+    after an update. On a stopped team, check for an image still serving its last tick without starting a keeper.
     Raises Problem (nothing stored) otherwise."""
     retry = "it replaces itself within about 30 s; run this command again then"
     try:
         term = ensure_keeper(cfg, state, hc, view)
+        if term is None:
+            current = team_view(hc, team_key(cfg.root)).keeper
+            term = current["address"] if current is not None else None
         beat = read_beat(state) if term is not None else None
     except (Problem, HcDown, HcError, OSError, LogDamage) as error:
         raise Problem(f"the keeper could not be checked ({error})", retry) from error
@@ -3964,7 +3976,7 @@ def cmd_inbox(args):
         print(f"no messages for @{name}")
     for msg, outcome in rows:
         print(message_header(msg, name))
-        for line in reply_lead(msg, name, None if name == cfg.operator["name"] else state):
+        for line in reply_lead(msg, name, None if name == cfg.operator["name"] else state, waived or ()):
             print(line)
         print(f"Outcome: {inbox_outcome(outcome)}")
         if line := outcome.get("reply"):
@@ -5663,6 +5675,8 @@ def _down(cfg, hc, team, state, names):
     except (LogDamage, OSError) as error:
         print(f"sessions cannot be saved ({error}): members left running")
         return 1
+    deferred_before = {(msg["id"], name) for msg, name in box.pending() if msg.get("no_wake") and name in names}
+    before_stop = box.highest
     unsaved, warnings = settle_launches(cfg, state, hc, view, box)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
@@ -5688,7 +5702,11 @@ def _down(cfg, hc, team, state, names):
     if stopped:
         try:
             box = log.read_box()[1]
-            dropped = log.drop_queued(box, list(stopped), why="stopped by down", keep_held=True)
+            dropped = set(log.drop_queued(box, list(stopped), why="stopped by down", keep_held=True))
+            log.refresh(box)
+            deferred = {(i, name) for i, msg in box.msgs.items() if msg.get("no_wake")
+                        for name in msg["to"] if name in stopped and (i > before_stop or (i, name) in deferred_before)}
+            dropped.update((i, name) for i, name in deferred if box.outcome(i, name).get("why") == "stopped by down")
             queued = {n: sum(1 for _, to in dropped if to == n) for n in stopped}
             held = (read_team(state).get("held") or {})
             kept = {n: len(held_waiting(box, n)) for n in stopped if n in held}
@@ -5702,9 +5720,15 @@ def _down(cfg, hc, team, state, names):
                       f" ({factory_command('release', name)} or {factory_command('drop', 'N...')})")
             else:
                 print(f"stopped @{name} (was {word}); {queued[name]} queued messages dropped")
-        for ident, name in dropped:
-            if box.msgs[ident].get("no_wake"):
+        deferred.update((i, name) for i, name in dropped if box.msgs[i].get("no_wake"))
+        for ident, name in sorted(deferred):
+            outcome = box.outcome(ident, name)
+            if (ident, name) in dropped:
                 print(f"dropped deferred update #{ident} for {name}")
+            else:
+                detail = "queued (held)" if name in held and outcome["o"] == "queued" else inbox_outcome(outcome)
+                command = factory_command("inbox", "--for", name, inbox_count(box, name, ident))
+                print(f"deferred update #{ident} for {name}: {detail}. Read with {command}.")
         for name, address in recorded:               # only now: the swept stop no longer needs its gate
             try:
                 hc.rm(address)
