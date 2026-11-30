@@ -1863,6 +1863,17 @@ class ManualClock:
 
 
 class MessageEnvelopeTests(unittest.TestCase):
+    def test_linked_answer_can_also_request_a_reply(self):
+        msg = {"id": 8, "kind": "say", "from": "operator", "to": ["reviewer"], "reply_to": [2, 4],
+               "needs_reply": True, "at": "2026-11-28T23:59:59Z", "text": "Literal `@scope/pkg`.\n\n"}
+        state = pathlib.Path("/tmp/a team with spaces")
+        lead = factory.reply_lead(msg, "reviewer", state)
+        self.assertEqual(lead[0], "Reply to messages 2, 4.")
+        line = lead[1].split(" and run ", 1)[1].split(". Use your draft", 1)[0]
+        self.assertEqual(shlex.split(line), ["python3", str(factory.SCRIPT), "say", "operator", "--reply-to", "8",
+                                          "--file", str(state / "messages/reviewer/reply-8.md")])
+        self.assertTrue(factory.pane_message(msg, "reviewer", lead).endswith("Literal `@scope/pkg`.\n\n"))
+
     def test_recipient_and_send_time_stay_bound_to_the_committed_message(self):
         msg = {"id": 358, "kind": "say", "from": "keeper", "to": ["reviewer", "boss"],
                "at": "2026-11-28T23:59:59Z", "text": "Use `@scope/pkg` and email a@example.org.\n\n"}
@@ -6528,6 +6539,36 @@ class LogTests(unittest.TestCase):
         self.assertEqual(self.log.path.read_bytes(), before)
 
     # ids, content, files
+
+    def test_optional_reply_flags_and_invalid_combinations(self):
+        self.log.add("operator", ["reviewer"], "ordinary")
+        self.log.add("operator", ["reviewer"], "question", needs_reply=True)
+        self.log.add("reviewer", ["operator"], "answer", reply_to=[1, 2, 2], needs_reply=True)
+        self.log.add("reviewer", ["operator"], "update", no_wake=True)
+        ordinary, question, answer, update = self.box().msgs.values()
+        self.assertFalse(ordinary.keys() & {"needs_reply", "no_wake", "reply_to"})
+        self.assertIs(question["needs_reply"], True)
+        self.assertEqual(answer["reply_to"], [1, 2])
+        self.assertIs(answer["needs_reply"], True)
+        self.assertIs(update["no_wake"], True)
+        before = self.lines()
+        for flags in ({"no_wake": True, "needs_reply": True}, {"no_wake": True, "reply_to": [1]},
+                      {"reply_to": [{}]}, {"reply_to": [True]}, {"reply_to": [0]}, {"reply_to": []},
+                      {"needs_reply": 1}, {"no_wake": 1}, {"needs_reply": True, "kind": "brief"}):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                self.log.add("reviewer", ["operator"], "invalid", **flags)
+        self.assertEqual(self.lines(), before)
+
+    def test_reply_replay_follows_committed_links_per_responder(self):
+        question = self.log.add("operator", ["reviewer", "pm"], "question", needs_reply=True)[0]
+        answer = self.log.add("reviewer", ["operator"], "answer", reply_to=[question])[0]
+        self.log.add("pm", ["operator"], "unlinked progress")
+        self.log.add("lead-dev", ["operator"], "unaddressed responder", reply_to=[question])
+        self.log.add("reviewer", ["pm"], "wrong destination", reply_to=[question])
+        self.log.add("reviewer", ["operator"], "future target", reply_to=[200])
+        self.write_raw({"t": "msg", "id": 200, "at": "2026-11-28T23:59:59Z", "kind": "say",
+                        "from": "pm", "to": ["operator"], "text": "uncommitted reply", "reply_to": [question]})
+        self.assertEqual(self.box().replies, {(question, "reviewer"): answer})
 
     def test_first_id_is_one_and_ids_increase_across_reopen(self):
         self.assertEqual(self.log.add("lead-dev", ["operator"], "one")[0], 1)

@@ -673,6 +673,18 @@ def _record_problem(rec):
                                       and all(type(n) is int and n > 0 for n in numbers)
                                       and len(set(numbers)) == len(numbers)):
             return "expected replaces to be distinct positive message ids"
+        if rec.keys() & {"needs_reply", "no_wake", "reply_to"} and rec["kind"] != "say":
+            return "only say messages can carry reply or update flags"
+        for flag in ("needs_reply", "no_wake"):
+            if flag in rec and rec[flag] is not True:
+                return f"expected {flag} to be true"
+        if "reply_to" in rec:
+            numbers = rec["reply_to"]
+            if not (isinstance(numbers, list) and numbers and all(type(n) is int and n > 0 for n in numbers)
+                    and len(set(numbers)) == len(numbers)):
+                return "expected reply_to to list distinct positive message IDs"
+        if rec.get("no_wake") and rec.keys() & {"needs_reply", "reply_to", "replaces"}:
+            return "a deferred update cannot request a reply, link an answer or replace a message"
     elif kind == "out":
         o, why = rec.get("o"), rec.get("why")
         if not (isinstance(rec.get("to"), str) and rec["to"]):
@@ -743,6 +755,16 @@ class _LineDamage(Exception):
         self.line, self.reason = line, reason
 
 
+def _reply_link_problem(prior, ident, sender, recipients):
+    if prior is None or prior["kind"] != "say":
+        return f"message #{ident} is not a committed say"
+    if sender not in prior["to"]:
+        return f"message #{ident} was not addressed to you"
+    if prior["from"] not in recipients:
+        return f"include {prior['from']} to reply to message #{ident}"
+    return None
+
+
 class Box:
     """In-memory index of the committed log, replayed from Log.read."""
 
@@ -755,6 +777,7 @@ class Box:
         self.line = 0                       # lines applied so far (full boxes only)
         self.msgs: dict[int, dict] = {}     # committed messages; text dropped once every recipient is final
         self.outcomes: dict[tuple[int, str], dict] = {}
+        self.replies: dict[tuple[int, str], int] = {}  # (request ID, responder) -> latest committed linked answer
         self.uncommitted = 0
         self.highest = 0                    # highest msg id seen, committed or not
         self._open = None                   # the msg record just read, waiting for its ok
@@ -816,6 +839,11 @@ class Box:
                     for r in target["to"]:
                         if r in msg["to"]:
                             self.replaced[(old, r)] = ident
+            for earlier in msg.get("reply_to", ()):
+                prior = self.msgs.get(earlier) if earlier < ident else None
+                if prior and prior.get("needs_reply") and not _reply_link_problem(
+                        prior, earlier, msg["from"], msg["to"]):
+                    self.replies[earlier, msg["from"]] = ident
             return None
         if ident not in self.msgs:
             return f"outcome for unknown message {ident}"
@@ -835,7 +863,7 @@ class Box:
         if current["o"] not in MOVES[new]:
             return f"illegal outcome {current['o']} -> {new} for @{to} of message {ident}"
         self.outcomes[(ident, to)] = dict(rec)
-        if new == "delivered" and self._only is None and msg.get("kind") != "note":
+        if new == "delivered" and self._only is None and msg.get("kind") != "note" and not msg.get("no_wake"):
             self.deliveries += 1            # quiet's activity count (keeper.md §6): the same on every replay
         if "text" in msg and all(self.outcome(ident, r)["o"] in FINAL for r in msg["to"]):
             msg.pop("text")
@@ -1255,7 +1283,8 @@ class Log:
     def _line(rec):
         return (json.dumps(rec, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
 
-    def add(self, sender, to, text, kind="say", file=None, meta=None, replaces=None, guard=None):
+    def add(self, sender, to, text, kind="say", file=None, meta=None, replaces=None, guard=None, *,
+            needs_reply=False, no_wake=False, reply_to=None):
         """Store one message: (id, end offset, warning or None). Raises ValueError, LogDamage, NotStored, OSError.
         replaces: the message ids this one replaces, stored once each. guard: (box, check); under the lock, before
         anything is written, box is refreshed and check(box) returns a problem (ValueError, nothing stored) or None."""
@@ -1268,6 +1297,13 @@ class Log:
         if replaces is not None:
             ints = isinstance(replaces, (list, tuple)) and all(type(n) is int for n in replaces)
             rec["replaces"] = list(dict.fromkeys(replaces)) if ints else replaces   # else refused just below
+        if needs_reply is not False:
+            rec["needs_reply"] = needs_reply
+        if no_wake is not False:
+            rec["no_wake"] = no_wake
+        if reply_to is not None:
+            ints = isinstance(reply_to, (list, tuple)) and all(type(n) is int for n in reply_to)
+            rec["reply_to"] = list(dict.fromkeys(reply_to)) if ints else reply_to
         problem = _record_problem(rec)
         if problem:
             raise ValueError(problem)
@@ -1959,6 +1995,22 @@ def message_header(msg, recipient):
     prefix = "[factory note] " if note else ""
     sender = "" if note else f" | from {msg['from']}"
     return f"{prefix}[message {msg['id']}{sender} | to {recipient} | sent {msg['at']}]"
+
+
+def reply_lead(msg, recipient, state):
+    lines = []
+    if numbers := msg.get("reply_to"):
+        subject = "message" if len(numbers) == 1 else "messages"
+        lines.append(f"Reply to {subject} {', '.join(map(str, numbers))}.")
+    if msg.get("needs_reply"):
+        sender, ident = msg["from"], msg["id"]
+        draft = f"reply-{ident}.md"
+        if state is not None:
+            draft = pathlib.Path(state) / "messages" / recipient / draft
+        command = factory_command("say", sender, "--reply-to", ident, "--file", draft)
+        lines.append(f"Reply requested by {sender}. Save your answer in a new draft and run {command}. "
+                     "Use your draft's path if that example file already exists.")
+    return lines
 
 
 def pane_message(msg, recipient, lead=()):
@@ -2742,8 +2794,10 @@ class Keeper:
             self.emit(f"{stamp} #{ident} note: @{name} held with {len(waiting)} waiting")
 
     def _claim(self, messages, name, term, cond=None, *, still_eligible=None):
+        state = None if name == self.cfg.operator["name"] else self.state
+
         def lead(msg):
-            return replace_lead(msg, name, self.box)
+            return replace_lead(msg, name, self.box) + reply_lead(msg, name, state)
 
         count, notice = batch_prefix(messages, name, lead)
         if self.stop:
@@ -3684,6 +3738,8 @@ def cmd_inbox(args):
         print(f"no messages for @{name}")
     for msg, outcome in rows:
         print(message_header(msg, name))
+        for line in reply_lead(msg, name, None if name == cfg.operator["name"] else state):
+            print(line)
         print(f"Outcome: {inbox_outcome(outcome)}")
         for line in msg["text"].splitlines():
             print(f"    {line}")
