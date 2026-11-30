@@ -1858,6 +1858,17 @@ class ManualClock:
     def time(self):
         return self.start + self.now
 
+    @staticmethod
+    def strftime(*args):
+        return time.strftime(*args)
+
+    def gmtime(self):
+        return time.gmtime(self.time())
+
+    @staticmethod
+    def localtime(seconds):
+        return time.localtime(seconds)
+
     def sleep(self, seconds):
         self.now += seconds
 
@@ -2931,15 +2942,138 @@ class TeamCommandTests(TeamCase):
                                                   "HOME": self.env.env["HOME"],
                                                   "FAKE_MODELS": self.env.env["FAKE_MODELS"]}))
         self.enterContext(patch.object(factory, "ensure_keeper", lambda *args, **kwargs: "keeper"))
-        real = factory.wait_outcomes
-
-        def wait(log, ident, recipients, offset, timeout=factory.SAY_WAIT):
-            self.deliver()
-            return real(log, ident, recipients, offset, 0)
-        self.enterContext(patch.object(factory, "wait_outcomes", wait))
+        self.drive_briefs()
         self.operator = self.fake.add({}, "working")
         for name in self.cfg.members:
             self.fake.on_run(name, status="idle")
+
+    def drive_briefs(self):
+        self.wait_briefs = actual = factory.wait_briefs
+
+        def wait(log, box, briefs, deadline, busy_deadline):
+            if briefs:
+                self.deliver()
+            now = time.monotonic()
+            return actual(log, box, briefs, now, now)
+        self.enterContext(patch.object(factory, "wait_briefs", wait))
+
+    def test_a_busy_first_brief_waits_for_the_original_id_through_a_guard_refusal(self):
+        clock = self.clock
+        first = None
+        states = []
+
+        def wait(log, box, briefs, deadline, busy_deadline):
+            nonlocal first
+            first, terminal, _ = briefs["lead-dev"]
+            states.append(self.hc.get(terminal)["status"]["state"])  # up accepted the first idle
+            self.fake.set_status(terminal, "working", app="codex")
+            states.append("working")
+            self.deliver()
+
+            def sleep(seconds):
+                ManualClock.sleep(clock, seconds)
+                if len(states) == 2:
+                    self.fake.set_status(terminal, "idle", app="codex")
+                    states.append("idle")
+                    self.keeper.tick()                              # claim the original brief
+                elif len(states) == 3:
+                    self.fake.set_status(terminal, "working", app="codex")
+                    states.append("working")
+                    self.run_jobs()                                 # guarded refusal, no input
+                    self.keeper.tick()
+                elif clock.now > factory.SAY_WAIT:
+                    self.fake.set_status(terminal, "idle", app="codex")
+                    self.deliver()
+
+            with patch.object(clock, "sleep", sleep):
+                return self.wait_briefs(log, box, briefs, deadline, busy_deadline)
+
+        with patch.object(factory, "time", clock), patch.object(factory, "wait_briefs", wait):
+            code, out, err = self.cmd(self.operator, "up", "lead-dev", "--timeout", "2")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(states, ["idle", "working", "idle", "working"])
+        self.assertGreater(clock.now, factory.SAY_WAIT)
+        self.assertLess(clock.now, factory.SAY_WAIT + 2)
+        rows = [rec for rec in self.log.read()[0] if rec["id"] == first and rec["t"] == "out"]
+        self.assertEqual([(rec["o"], rec.get("why")) for rec in rows],
+                         [("queued", "busy"), ("sending", None), ("queued", "busy"),
+                          ("sending", None), ("delivered", None)])
+        term = self.member_terms()["lead-dev"]
+        self.assertEqual(rows[-1]["term"], term)
+        self.assertEqual(len(self.fake.sent(term)), 1)
+        self.assertEqual([msg["id"] for msg in self.log.read_box()[1].msgs.values() if msg["kind"] == "brief"], [first])
+
+    def test_busy_first_briefs_share_one_deadline_and_keep_the_latest_reason(self):
+        def wait(log, box, briefs, deadline, busy_deadline):
+            for _, terminal, _ in briefs.values():
+                self.fake.set_status(terminal, "working", app="codex")
+            self.deliver()
+            return self.wait_briefs(log, box, briefs, deadline, busy_deadline)
+
+        with patch.object(factory, "time", self.clock), patch.object(factory, "wait_briefs", wait):
+            code, out, err = self.cmd(self.operator, "up", "lead-dev", "reviewer", "--timeout", "2")
+        self.assertEqual(code, 3, out + err)
+        self.assertAlmostEqual(self.clock.now, 2 + factory.SAY_WAIT)
+        self.assertEqual((out + err).count(CMD("status")), 2)
+        self.assertNotIn("brief --send", out + err)
+        briefs = [msg for msg in self.log.read_box()[1].msgs.values() if msg["kind"] == "brief"]
+        self.assertEqual(len(briefs), 2)
+        for msg in briefs:
+            name, = msg["to"]
+            self.assertIn(f"@{name}: brief {msg['id']} is still queued (busy)", out)
+            self.assertEqual(self.outcome(msg["id"], name)["why"], "busy")
+        self.assertFalse(self.fake.calls("terminal.send"))
+
+    def test_first_brief_wait_stops_on_gone_for_one_member_and_delivery_for_the_other(self):
+        clock = self.clock
+
+        def wait(log, box, briefs, deadline, busy_deadline):
+            for _, terminal, _ in briefs.values():
+                self.fake.set_status(terminal, "working", app="codex")
+            self.deliver()
+            dead, ready = briefs["lead-dev"][1], briefs["reviewer"][1]
+
+            def sleep(seconds):
+                ManualClock.sleep(clock, seconds)
+                if clock.now <= 0.2:
+                    self.fake.finish(dead, exit_code=1)
+                else:
+                    self.fake.set_status(ready, "idle", app="codex")
+                self.deliver()
+
+            with patch.object(clock, "sleep", sleep):
+                return self.wait_briefs(log, box, briefs, deadline, busy_deadline)
+
+        with patch.object(factory, "time", clock), patch.object(factory, "wait_briefs", wait):
+            code, out, err = self.cmd(self.operator, "up", "lead-dev", "reviewer", "--timeout", "2")
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("@lead-dev: brief 1 is still queued (gone)", out)
+        self.assertIn("@reviewer: brief 2 delivered", out)
+        self.assertAlmostEqual(clock.now, 0.4)
+
+    def test_manual_first_brief_wait_reuses_an_existing_busy_id(self):
+        self.assertEqual(self.cmd(self.operator, "up", "reviewer")[0], 0)
+        terminal, _ = self.terminal("lead-dev", status="working")
+        self.fake.set_status(terminal, "working", app="codex")
+        ident = self.log.add("operator", ["lead-dev"], "original brief", kind="brief")[0]
+        self.deliver()
+        self.assertEqual(self.outcome(ident)["why"], "busy")
+        clock = self.clock
+
+        def sleep(seconds):
+            ManualClock.sleep(clock, seconds)
+            self.fake.set_status(terminal, "idle", app="codex")
+            self.deliver()
+
+        with (patch.object(factory, "time", clock), patch.object(clock, "sleep", sleep),
+              patch.object(factory, "wait_briefs", self.wait_briefs)):
+            code, out, err = self.cmd(self.operator, "brief", "--send", "lead-dev")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"@lead-dev: brief {ident} delivered", out)
+        briefs = [msg["id"] for msg in self.log.read_box()[1].msgs.values()
+                  if msg["kind"] == "brief" and "lead-dev" in msg["to"]]
+        self.assertEqual(briefs, [ident])
+        self.assertEqual(len(self.fake.sent(terminal)), 1)
 
     def deliver(self):
         for _ in range(2):
@@ -3263,14 +3397,12 @@ class TeamCommandTests(TeamCase):
         self.assertIn("starts in a new conversation: none was recorded for it", out)
 
     def test_a_brief_still_in_flight_points_to_status_not_a_second_send(self):
-        with patch.object(factory, "wait_outcomes",
-                          lambda log, ident, recipients, offset, timeout=0: {recipients[0]: {"o": "queued",
-                                                                                           "why": "waiting"}}):
+        with patch.object(factory, "wait_briefs", return_value={"lead-dev": {"o": "queued", "why": "waiting"}}):
             code, out, err = self.cmd(self.operator, "up", "lead-dev")
         self.assertEqual(code, 3)
         self.assertIn("is still queued (waiting); the keeper delivers it when it can. Run " + CMD("status") + ".", out)
-        self.assertIn("Then run: " + CMD("status"), err)
-        self.assertNotIn("brief --send", err)
+        self.assertEqual((out + err).count(CMD("status")), 1)
+        self.assertNotIn("brief --send", out + err)
 
     def test_up_with_everyone_running_still_starts_the_keeper(self):
         self.cmd(self.operator, "up", "lead-dev")
@@ -3286,7 +3418,7 @@ class TeamCommandTests(TeamCase):
         self.assertEqual(code, 3)
         self.assertIn("its brief may be stored: disk gone", err)
         self.assertNotIn("brief --send", err)
-        with patch.object(factory, "wait_outcomes", side_effect=OSError("cannot read")):
+        with patch.object(factory, "wait_briefs", return_value={"reviewer": OSError("cannot read")}):
             code, _, err = self.cmd(self.operator, "up", "reviewer")
         self.assertEqual(code, 3)
         self.assertIn("is stored; its outcome could not be read (cannot read). Then run: " + CMD("status"), err)
@@ -3341,9 +3473,7 @@ class TeamCommandTests(TeamCase):
         old = self.terminal("lead-dev")[0]
         factory.record_session(self.cfg, self.state_dir, "lead-dev", old, {"CODEX_THREAD_ID": "old-conversation"})
         self.fake.finish(old)
-        def in_flight(log, ident, recipients, offset, timeout=0):
-            return {recipients[0]: {"o": "queued", "why": "waiting"}}
-        with patch.object(factory, "wait_outcomes", in_flight):
+        with patch.object(factory, "wait_briefs", return_value={"lead-dev": {"o": "queued", "why": "waiting"}}):
             code, out, _ = self.cmd(self.operator, "up", "lead-dev", "--fresh")
         self.assertEqual(code, 3)                                      # its brief is still in flight
         self.assertIn("ready or pickup report before assigning them work", out)
@@ -3394,13 +3524,12 @@ class TeamCommandTests(TeamCase):
     def test_brief_send_does_not_wait_for_a_missing_keeper(self):
         self.cmd(self.operator, "up", "lead-dev")
         with patch.object(factory, "ensure_keeper", side_effect=factory.Problem("no keeper", "fix")), \
-                patch.object(factory, "wait_outcomes", wraps=lambda log, i, r, o, timeout: {r[0]: {"o": "queued",
-                                                                                                  "why": "waiting"}}
-                             ) as waited:
+                patch.object(factory, "wait_briefs", wraps=self.wait_briefs) as waited:
             code, _, err = self.cmd(self.operator, "brief", "--send", "lead-dev")
         self.assertEqual(code, 1)
         self.assertIn("the keeper is not running (no keeper)", err)
-        self.assertEqual(waited.call_args.args[4], 0.0)
+        self.assertEqual(waited.call_args.args[3], waited.call_args.args[4])
+        self.assertLessEqual(waited.call_args.args[3], time.monotonic())
 
     def test_a_trust_dialog_without_keys_is_left_to_the_owner(self):
         self.assertEqual(factory.TABLE["agy"]["dialogs"], [["Do you trust the contents of this project?", []]])
@@ -3496,7 +3625,7 @@ class TeamCommandTests(TeamCase):
     def test_late_briefed_member_that_exited_keeps_its_conversation(self):
         folder = factory.session_folder(self.state_dir, {"name": "pm", "harness": "pi"})
         with patch.dict(factory.TABLE["pi"], session="dir"):
-            with patch.object(factory, "wait_outcomes", return_value={"pm": {"o": "queued", "why": "waiting"}}):
+            with patch.object(factory, "wait_briefs", return_value={"pm": {"o": "queued", "why": "waiting"}}):
                 self.assertEqual(self.cmd(self.operator, "up", "pm")[0], 3)
             old = self.member_terms()["pm"]
             self.assertEqual(factory.saved_sessions(self.state_dir)[0]["pm"]["how"], "new")
@@ -5811,6 +5940,7 @@ class CancelTests(TeamCase):
     """cancel, down --cancel, up and brief --send for a held member, and release (#244, plan B §§5.3-5.5)."""
 
     deliver = TeamCommandTests.deliver
+    drive_briefs = TeamCommandTests.drive_briefs
     cmd = TeamCommandTests.cmd
     member_terms = TeamCommandTests.member_terms
 
@@ -5827,6 +5957,7 @@ class CancelTests(TeamCase):
             self.deliver()
             return real(log, ident, recipients, offset, 0)
         self.enterContext(patch.object(factory, "wait_outcomes", wait))
+        self.drive_briefs()
         self.operator = self.fake.add({}, "working")
         for name in self.cfg.members:
             self.fake.on_run(name, status="idle")

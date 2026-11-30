@@ -109,6 +109,8 @@ Factory uses launch-only trust for agy and, when applicable, a `-c` inline `proj
 
 Factory cannot check cloud-delivered Codex configuration locally. On Codex 0.172.0 system, cloud and user/profile settings are loaded before CLI overrides. Legacy managed config is applied afterward and takes precedence for the same key. Codex checks the working directory before the repository root. A generated directory entry can supersede cloud distrust for that directory or mask cloud distrust for a linked worktree's primary root. [Codex loader](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/config/src/loader/mod.rs#L277-L382) · [Trust lookup](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/config/src/project_trust.rs#L15-L24)
 
+A member may become busy after the readiness check. `up` follows a busy first brief through the keeper's log using the original message ID and terminal. Its deadline is the remaining launch wait plus the usual ten seconds, shared across members. A delivery to the intended terminal confirms the brief. If the deadline expires or another outcome appears, report the actual outcome. Manual `brief --send` follows an existing busy first brief for up to ten seconds using the same ID.
+
 ### 6.4 Brief and ready line
 
 A member gets its standing instructions through its harness's instruction channel (as v1), then the team brief as its first message. A new member answers the operator with a `ready` line; a resumed member answers with what it was doing. The operator assigns no work before that reply. Each reply is delivered on its own; it may start its own operator turn or, if the operator is mid-turn, steer that one. Batching them is not required.
