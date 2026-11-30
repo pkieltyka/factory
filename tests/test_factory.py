@@ -2044,6 +2044,18 @@ class ReplyIntentTests(TeamCase):
         self.assertIn("include operator", err)
         self.assertEqual(self.log.path.read_bytes(), before)
 
+    def test_answer_can_link_unflagged_say_and_ask_a_new_question(self):
+        question, _ = self.send(self.operator, "lead-dev", "question", "--needs-reply")
+        context, _ = self.send(self.operator, "lead-dev", "unflagged context")
+        answer, _ = self.send(self.lead, "operator", "--file", self.draft("answer and follow-up"),
+                              "--reply-to", str(question), "--reply-to", str(context), "--needs-reply")
+        box = self.log.read_box()[1]
+        self.assertEqual(box.msgs[answer]["reply_to"], [question, context])
+        self.assertEqual(box.replies, {(question, "lead-dev"): answer})
+        status = self.cmd(self.operator, "status")[1]
+        self.assertNotIn(f"lead-dev has not sent a linked reply to #{question}", status)
+        self.assertIn(f"operator has not sent a linked reply to #{answer} (from lead-dev)", status)
+
     def test_deferred_update_defers_outcome_wait_and_refuses_an_old_keeper(self):
         old = self.beat
         self.beat = (1, "old-version", "keeper", 0.0)
@@ -4783,6 +4795,23 @@ class KeeperTests(TeamCase):
         first, second = self.inputs(term, agent_log)
         self.assertIn(f"#{update} from pm", first)
         self.assertNotIn(f"#{update} from pm", second)
+
+    @fake_only
+    def test_a_dropped_anchor_cannot_leave_an_update_only_claim(self):
+        term, agent_log = self.member()
+        update = self.add("lead-dev", "indexed update", no_wake=True)
+        anchor = self.add("lead-dev", "waking message")
+        claim = self.keeper.log.claim_many
+
+        def drop_before_claim(*args, **kwargs):
+            self.log.drop_queued(self.log.read_box()[1], ["lead-dev"], "dropped by operator", ids={anchor})
+            return claim(*args, **kwargs)
+
+        with patch.object(self.keeper.log, "claim_many", side_effect=drop_before_claim):
+            self.deliver()
+        self.assertEqual(self.inputs(term, agent_log), [])
+        self.assertEqual(self.outcome(anchor)["o"], "dropped")
+        self.assertEqual(self.outcome(update)["o"], "queued")
 
     def test_queued_jobs_keep_their_own_recipient_and_text(self):
         lead, lead_log = self.member()
