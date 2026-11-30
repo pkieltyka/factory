@@ -4270,6 +4270,19 @@ class QuietTests(TeamCase):
         self.assertIn("may owe a reply.", text)
         self.assertNotIn("has not sent a linked reply", text)
 
+    def test_deferred_arrivals_do_not_restart_the_grace_or_repeat_a_quiet_note(self):
+        self.keeper.tick()
+        self.run_for(110)
+        first = self.log.add("pm", ["operator"], "routine update", no_wake=True)[0]
+        self.run_for(20)
+        note, = self.quiet_notes()
+        self.assertEqual(self.outcome(note["id"], "operator")["o"], "delivered")
+        second = self.log.add("pm", ["operator"], "another update", no_wake=True)[0]
+        self.run_for(600, step=30)
+        self.assertEqual([n["id"] for n in self.quiet_notes()], [note["id"]])
+        for ident in (first, second):
+            self.assertEqual(self.outcome(ident, "operator")["o"], "queued")
+
     def test_stall_operator_ended_early_or_mutual_wait(self):
         self.run_for(130)
         self.assertEqual(len(self.quiet_notes()), 1)

@@ -5765,6 +5765,7 @@ def _deferred_overflow(team, run, role, harness, subject, recipient, log):
     update = _deferred_send(team, recipient, None, f"Quiet-only update {token()}", quiet=True)
     note = team.until(lambda: next((m for m in log.read_box()[1].msgs.values() if m["id"] > before
                                     and (m.get("meta") or {}).get("what") == "quiet"), None), 120)
+    quiet_delivered = bool(note and team.until(lambda: _outcome(log, note["id"], "operator")[0] == "delivered", 60))
     outcome_before = log.read_box()[1].outcome(update, recipient)
     receipt, marker = team.receipt("deferred-overflow"), token()
     filler = "\n" + "\n".join(["Harmless padding for the delivery size check." * 4] * 55)
@@ -5776,10 +5777,11 @@ def _deferred_overflow(team, run, role, harness, subject, recipient, log):
     wake_receipt = box.outcome(wake, recipient)
     inputs = _session_inputs(team, harness, marker)
     unlisted = len(inputs) == 1 and f"#{update} from operator" not in inputs[0]
-    ok = (note and outcome_before["o"] == outcome_after["o"] == "queued" and wake_receipt["o"] == "delivered"
+    ok = (quiet_delivered and outcome_before["o"] == outcome_after["o"] == "queued" and wake_receipt["o"] == "delivered"
           and _lines(receipt).count(marker) == 1 and unlisted)
     run.row(16, label, role, harness, "pass" if ok else "fail", "deferred-only quiet and overflow preserve the update",
             proof={"update": update, "waking_id": wake, "quiet_note": note["id"] if note else None,
+                   "quiet_delivered": quiet_delivered,
                    "before": outcome_before, "after": outcome_after, "waking_receipt": wake_receipt,
                    "unlisted": unlisted, "action_count": _lines(receipt).count(marker)},
             reason=None if ok else "quiet, update retention or the ordinary waking action was unproved")
