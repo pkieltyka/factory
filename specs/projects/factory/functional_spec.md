@@ -277,6 +277,7 @@ All six harnesses (Claude Code, Codex, pi, omp, OpenCode, agy) are supported as 
 
 Additional pane delivery checks:
 
+11. As a member on each harness (#243): a message still waiting while the member is held (a long turn for Codex and omp, a blocked prompt for a steering harness) and then replaced with `say --replaces` is never delivered, and only the replacement is acted on; a replacement for a delivered message shows `This replaces message N.` directly under its own header and is acted on; of three waiting messages, the one `drop` removes never arrives and the other two are acted on in order. A harness that cannot be held is `not_run` for the held trials, with the reason.
 13. As a member on each harness, read a teammate envelope and a keeper note, check the same IDs and per-recipient outcomes in `inbox`, and reply to the bare sender by Factory `say`. On Claude Code, test sender and body mentions separately against the native peer suggestion event. Preserve authored text.
 14. A working Codex or omp member receives no part of a backlog. After it yields, one paste shows ordered envelopes including a correction. An oversized backlog names the queued tail, which can be read in `inbox` before it arrives. A working Claude Code member still takes a single report in its current turn.
 
