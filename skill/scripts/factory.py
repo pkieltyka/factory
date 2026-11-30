@@ -91,6 +91,25 @@ class Problem(Exception):
         self.what, self.fix = what, fix
 
 
+def state_access_error(state, error):
+    """The write-access remedy for a Factory state error, including errors wrapped by the log or team reader."""
+    state = state or getattr(error, "state", None)
+    access = None
+    while error is not None:
+        if isinstance(error, (HcDown, HcError)):
+            break                    # hc permissions concern the transport, not Factory's state
+        if isinstance(error, PermissionError) or isinstance(error, OSError) and error.errno == errno.EROFS:
+            access = error
+        error = error.__cause__
+    if state is not None and access is not None:
+        return f"this command needs write access to Factory's state directory at {state} ({access})"
+    return None
+
+
+def state_error(state, error):
+    return state_access_error(state, error) or str(error)
+
+
 # ================================================================ hc transport
 
 class HcError(Exception):
@@ -1773,7 +1792,11 @@ def _validate_waivers(waived):
 
 
 class TeamUnreadable(Problem):
-    """team.json exists but reading it failed. Nothing may rebuild it on that evidence."""
+    """A team metadata read failed. Nothing may rebuild it on that evidence."""
+
+    def __init__(self, state, error):
+        super().__init__(f"{state}/team.json cannot be read: {error}", f"run {factory_command('up')}")
+        self.state = state
 
 
 class TeamMalformed(Problem):
@@ -1795,7 +1818,7 @@ def _read_team_file(state, directory):
         with os.fdopen(fd, "rb") as stream:
             raw = stream.read()
     except OSError as error:
-        raise TeamUnreadable(f"{state}/team.json cannot be read: {error}", f"run {factory_command('up')}") from error
+        raise TeamUnreadable(state, error) from error
     team = None
     try:
         team = json.loads(raw)
@@ -1811,7 +1834,9 @@ def read_team(state):
     try:
         with log.locked(exclusive=False) as directory:
             return _read_team_file(log.state, directory)
-    except (LogDamage, OSError) as error:
+    except OSError as error:
+        raise TeamUnreadable(log.state, error) from error
+    except LogDamage as error:
         raise Problem(f"{log.state}/team.json cannot be read: {error}", f"run {factory_command('up')}") from error
 
 
@@ -3274,11 +3299,9 @@ def require_current_keeper(cfg, state, hc, view):
         beat = read_beat(state)
         keeper = hc.get(term) if beat is None or beat[2] != term else None
     except (Problem, HcDown, HcError, OSError, LogDamage) as error:
-        cause = error.__cause__ if isinstance(error, Problem) else error
-        if isinstance(cause, PermissionError) or isinstance(cause, OSError) and cause.errno == errno.EROFS:
-            fix = f"this command needs access to Factory's state directory at {state}"
-        else:
-            fix = error.fix if isinstance(error, Problem) else check_status
+        if access := state_access_error(state, error):
+            raise Problem("the keeper could not be checked", access) from error
+        fix = error.fix if isinstance(error, Problem) else check_status
         raise Problem(f"the keeper could not be checked ({error})", fix) from error
     if keeper is not None:
         if keeper["state"] == "live" and time.time() - keeper["created_ms"] / 1000 < BEAT_STALE:
@@ -3505,7 +3528,8 @@ def _place_team(cfg, state, hc, team, me, keeper, replacements):
         view = team_view(hc, team)
         layout = read_team(state).get("layout", {})
     except (Problem, HcDown, HcError) as error:
-        print(f"layout not updated ({error}): run {factory_command('up')} again to place the team", file=sys.stderr)
+        print(f"layout not updated ({state_error(state, error)}): run {factory_command('up')} again to place the team",
+              file=sys.stderr)
         return
     panes = {record["address"]: f"@{name}" for name in cfg.members if (record := view.terminal(name))}
     if keeper:
@@ -3549,7 +3573,7 @@ def _place_team(cfg, state, hc, team, me, keeper, replacements):
         try:
             update_team(state, layout=saved_layout)
         except (Problem, OSError, LogDamage, ValueError) as error:
-            print(f"layout placed, but team.json was not updated: {error}", file=sys.stderr)
+            print(f"layout placed, but team.json was not updated: {state_error(state, error)}", file=sys.stderr)
     for terminal, (space, tab) in placed.items():
         try:
             hc.label(terminal, {"herdr.space": space, "herdr.tab": tab})
@@ -3563,7 +3587,7 @@ def _unplace_team(state, hc, recorded, last, keeper):
     try:
         layout = read_team(state).get("layout", {})
     except (Problem, LogDamage, OSError) as error:
-        print(f"layout not updated ({error}): {close}", file=sys.stderr)
+        print(f"layout not updated ({state_error(state, error)}): {close}", file=sys.stderr)
         return
     if not isinstance(layout, dict):
         layout = {}
@@ -3596,7 +3620,7 @@ def _unplace_team(state, hc, recorded, last, keeper):
         try:
             update_team(state, layout=saved_layout)
         except (Problem, OSError, LogDamage, ValueError) as error:
-            print(f"layout updated, but team.json was not updated: {error}", file=sys.stderr)
+            print(f"layout updated, but team.json was not updated: {state_error(state, error)}", file=sys.stderr)
 
 
 def wait_outcomes(log, ident, recipients, offset, timeout=SAY_WAIT):
@@ -3712,7 +3736,7 @@ def cmd_drop(args):
     try:
         cfg, state, me = resolve_team(args, hc)
     except Problem as error:
-        refuse(f"{error.what}; {error.fix}")
+        refuse(state_access_error(None, error) or f"{error.what}; {error.fix}")
     except (HcDown, HcError) as error:
         refuse(str(error))
     except SystemExit:
@@ -3730,7 +3754,7 @@ def cmd_drop(args):
     try:
         box = log.read_box()[1]
     except (LogDamage, OSError) as error:
-        refuse(str(error))
+        refuse(state_error(state, error))
 
     def check(fresh):
         return drop_problem(fresh, numbers, caller, operator, target)
@@ -3744,7 +3768,8 @@ def cmd_drop(args):
     except (LogDamage, ValueError) as error:            # ValueError: judged again on the log under the lock
         refuse(str(error))
     except (NotStored, OSError) as error:
-        print(f"the drop may be incomplete: {error}. Check each copy before dropping again:", file=sys.stderr)
+        print(f"the drop may be incomplete: {state_error(state, error)}. Check each copy before dropping again:",
+              file=sys.stderr)
         with contextlib.suppress(LogDamage, OSError):
             box = log.read_box()[1]                  # else the box as drop_queued left it, its writes applied
         mine = f"dropped by @{caller}"
@@ -3868,7 +3893,7 @@ def cmd_say(args):
     try:
         cfg, state, me = resolve_team(args, hc)
     except Problem as error:
-        refuse(f"{error.what}; {error.fix}")
+        refuse(state_access_error(None, error) or f"{error.what}; {error.fix}")
     except (HcDown, HcError) as error:
         refuse(str(error))
     except SystemExit:
@@ -3935,7 +3960,7 @@ def cmd_say(args):
         try:
             guard = (log.read_box()[1], check)
         except (LogDamage, OSError) as error:
-            refuse(str(error))
+            refuse(state_error(state, error))
     try:
         ident, offset, warning = log.add(sender, names, text, kind="say", file=recorded,
                                          replaces=numbers or None, guard=guard, needs_reply=args.needs_reply,
@@ -3943,15 +3968,18 @@ def cmd_say(args):
     except (LogDamage, ValueError) as error:   # ValueError: a reference was judged on the log under the lock
         refuse(str(error))
     except NotStored as error:
+        access = state_access_error(state, error)
         if error.partial:
-            print(f"not stored, and the log may now need repair: {error.detail}. Do not resend; tell the operator.",
+            print(f"not stored, and the log may now need repair: {access or error.detail}."
+                  " Do not resend; tell the operator.",
                   file=sys.stderr)
         else:
-            print(f"not stored: {error.detail}. Nothing will be delivered. Check the disk, then send again.",
-                  file=sys.stderr)
+            retry = "" if access else " Check the disk, then send again."
+            print(f"not stored: {access or error.detail}. Nothing will be delivered.{retry}", file=sys.stderr)
         sys.exit(2)
     except OSError as error:
-        print(f"not confirmed stored: {error}. Do not resend; check {factory_command('inbox')}.", file=sys.stderr)
+        print(f"not confirmed stored: {state_error(state, error)}. Do not resend; check {factory_command('inbox')}.",
+              file=sys.stderr)
         sys.exit(1)
 
     print(f"message {ident}", flush=True)
@@ -3965,13 +3993,13 @@ def cmd_say(args):
                       file=sys.stderr)
                 timeout = 0
         except (Problem, HcDown, HcError, LogDamage, OSError) as error:
-            print(f"warning: the keeper is not running ({error}). Message {ident} is stored and will be delivered once"
-                  f" it runs; run {factory_command('status')}.", file=sys.stderr)
+            print(f"warning: the keeper is not running ({state_error(state, error)}). Message {ident} is stored and will"
+                  f" be delivered once it runs; run {factory_command('status')}.", file=sys.stderr)
             timeout = 0
     try:
         outcomes = wait_outcomes(log, ident, names, offset, timeout)
     except (LogDamage, OSError) as error:
-        print(f"message {ident} is stored; its outcome could not be read: {error}. Do not resend;"
+        print(f"message {ident} is stored; its outcome could not be read: {state_error(state, error)}. Do not resend;"
               f" run {factory_command('inbox')}.",
               file=sys.stderr)
         sys.exit(1)
@@ -3983,7 +4011,7 @@ def cmd_say(args):
         try:
             print("\n".join(replaced_lines(log.read_box()[1], ident, numbers, names)))
         except (LogDamage, OSError) as error:
-            print(f"message {ident} is stored; what it replaced could not be read: {error}")
+            print(f"message {ident} is stored; what it replaced could not be read: {state_error(state, error)}")
     sys.exit(code)
 
 
@@ -4502,7 +4530,7 @@ def sessions_writable(state):
             finally:
                 os.close(out)
     except (OSError, LogDamage, Problem) as error:
-        return str(error)
+        return state_error(state, error)
     return None
 
 
@@ -4536,7 +4564,7 @@ def record_session(cfg, state, member, term, environ=os.environ, model=None):
     try:
         _sessions(state, decide)
     except (OSError, LogDamage, Problem) as error:
-        return f"warning: could not record your session: {error}"
+        return f"warning: could not record your session: {state_error(state, error)}"
     return None
 
 
@@ -4658,7 +4686,7 @@ def start_member(cfg, state, hc, m, operator, sess):
     try:
         root = open_log(state).open_dir(create=True)
     except OSError as error:
-        raise Problem(f"cannot open the state directory {state}: {error}", "Fix its permissions, then run up again.")
+        raise Problem(f"cannot open the state directory {state}: {error}", "Fix its permissions, then run up again.") from error
     opened = [root]
     try:
         messages = private_dir(root, "messages", state / "messages")
@@ -4676,7 +4704,7 @@ def start_member(cfg, state, hc, m, operator, sess):
             if harness == "claude":
                 write_private(root, f"{name}.settings.json", claude_settings(m["permissions"], message_dir))
         except OSError as error:
-            raise Problem(f"cannot write {prompt_file}: {error}", "Fix the state directory, then run up again.")
+            raise Problem(f"cannot write {prompt_file}: {error}", "Fix the state directory, then run up again.") from error
     finally:
         for fd in opened:
             os.close(fd)
@@ -5086,7 +5114,7 @@ def _team_command(args, verb):
     except HcDown as error:
         stop_with(f"hc is not reachable: {error}")
     except Problem as error:
-        stop_with(f"{error.what}; {error.fix}")
+        stop_with(state_access_error(None, error) or f"{error.what}; {error.fix}")
     return hc, cfg, state, team_key(cfg.root)
 
 
@@ -5124,8 +5152,13 @@ def _cancel(cfg, hc, team, state, name, args):
 
     try:
         require_current_keeper(cfg, state, hc, view)
+    except Problem as error:
+        stop_with(f"{error.what}; {error.fix}")
+    try:
         hold_for_cancel(state, [name], guard=(log.read_box()[1], capture))
     except (Problem, LogDamage, OSError) as error:
+        if access := state_access_error(state, error):
+            stop_with(f"the hold could not be confirmed. {access}. Check {factory_command('status')} before retrying.", 1)
         stop_with(f"{error.what}; {error.fix}" if isinstance(error, Problem) else str(error))
     term = record["address"]
     try:
@@ -5139,7 +5172,7 @@ def _cancel(cfg, hc, team, state, name, args):
         box = log.read_box()[1]
     except (LogDamage, OSError) as error:
         box = None
-        lines.append(f"the log could not be read ({error}); what reached @{name} is not listed")
+        lines.append(f"the log could not be read ({state_error(state, error)}); what reached @{name} is not listed")
     reached = sorted(ident for (ident, to), rec in (box.outcomes.items() if box else ())
                      if to == name and rec["o"] == "delivered" and rec.get("term") == term
                      and rec.get("turn") == turn and box.msgs[ident]["kind"] == "say"
@@ -5173,16 +5206,17 @@ def _cancel(cfg, hc, team, state, name, args):
         ident, offset, _ = log.add(operator, [name], cancel_text(operator, reason, reached), kind="say",
                                    meta={"what": "cancel"})
     except (NotStored, LogDamage) as error:
-        lines.append(f"@{name} is held, but the cancel notice was not sent ({error}). Run"
+        lines.append(f"@{name} is held, but the cancel notice was not sent ({state_error(state, error)}). Run"
                      f" {factory_command('cancel', name)} again to send it")
     except OSError as error:
-        lines.append(f"@{name} is held. A cancel notice may have reached it ({error}). Before sending anything more,"
+        lines.append(f"@{name} is held. A cancel notice may have reached it ({state_error(state, error)})."
+                     " Before sending anything more,"
                      f" check {factory_command('inbox', '--for', name)} and its pane, or wait for its report")
     else:
         try:
             got = wait_outcomes(log, ident, [name], offset)[name]
         except (LogDamage, OSError) as error:
-            got = {"o": "unconfirmed", "why": f"its outcome could not be read: {error}"}
+            got = {"o": "unconfirmed", "why": f"its outcome could not be read: {state_error(state, error)}"}
         if got["o"] == "dropped":
             lines.append(f"@{name} is held, but the cancel notice was not sent ({got.get('why')}). Run"
                          f" {factory_command('cancel', name)} again to send it")
@@ -5217,6 +5251,10 @@ def cmd_release(args):
     lock = lifecycle_lock(state)
     try:
         sys.exit(_release(cfg, hc, team, state, names, args.drop_queued))
+    except (Problem, OSError, NotStored) as error:
+        if access := state_access_error(state, error):
+            stop_with(f"the release did not finish. {access}. Check {factory_command('status')} before retrying.", 1)
+        raise
     finally:
         os.close(lock)
 
@@ -5228,7 +5266,7 @@ def _release(cfg, hc, team, state, names, drop):
     try:
         held, box = read_team(state).get("held") or {}, log.read_box()[1]
     except (Problem, LogDamage, OSError) as error:
-        stop_with(str(error))
+        stop_with(state_error(state, error))
     for name in names:
         if name not in held:
             stop_with(f"@{name} is not held")
@@ -5242,8 +5280,11 @@ def _release(cfg, hc, team, state, names, drop):
             code |= _release_dropping(cfg, log, state, view, name, operator)
             continue
         set_held(state, [name], False)
-        with contextlib.suppress(Problem, HcDown, HcError, OSError, LogDamage):
+        try:
             ensure_keeper(cfg, state, hc, view)
+        except (Problem, HcDown, HcError, OSError, LogDamage) as error:
+            if access := state_access_error(state, error):
+                print(f"warning: @{name} was released. {access}.", file=sys.stderr)
         waiting = held_waiting(box, name)
         deferred = [ident for ident in waiting if box.msgs[ident].get("no_wake")]
         if deferred:
@@ -5273,7 +5314,8 @@ def _release_dropping(cfg, log, state, view, name, operator):
         with contextlib.suppress(LogDamage, OSError):
             box = log.read_box()[1]
         gone = [i for i in ids if box.outcome(i, name).get("why") == f"dropped by @{operator}"]
-        print(f"@{name} stays held: the drop failed ({error}); dropped so far: {_ids(gone) or 'none'}")
+        print(f"@{name} stays held: the drop failed ({state_error(state, error)}); dropped so far:"
+              f" {_ids(gone) or 'none'}")
         return 1
     done = [i for i, _ in dropped]
     if done:
@@ -5340,17 +5382,24 @@ def lifecycle_lock(state):
     """Hold <state>/up.lock across up, down or a manual brief, including launch fact settlement. Returns its fd."""
     try:
         directory = open_log(state).open_dir(create=True)
+        try:
+            fd = private_open("up.lock", os.O_RDWR | os.O_CREAT, dir_fd=directory)
+        finally:
+            os.close(directory)
     except (OSError, Problem) as error:
-        stop_with(f"cannot open the state directory {state}: {error}")
-    try:
-        fd = private_open("up.lock", os.O_RDWR | os.O_CREAT, dir_fd=directory)
-    finally:
-        os.close(directory)
+        if access := state_access_error(state, error):
+            stop_with(f"{access}. Nothing was changed.")
+        stop_with(f"cannot open the lifecycle lock in {state}: {error}")
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
         stop_with("another up, down or brief --send is running for this team")
+    except OSError as error:
+        os.close(fd)
+        if access := state_access_error(state, error):
+            stop_with(f"{access}. Nothing was changed.")
+        raise
     return fd
 
 
@@ -5425,7 +5474,7 @@ def settle_launches(cfg, state, hc, view, box):
                     continue
                 launch_entry(state, member, address, how, fact["value"])
         except (OSError, LogDamage, Problem) as error:
-            failed[name] = str(error)
+            failed[name] = state_error(state, error)
             continue
         try:
             hc.label(address, {"factory.launch": ""})
@@ -5555,6 +5604,10 @@ def cmd_up(args):
     lock = lifecycle_lock(state)
     try:
         _up(cfg, args, hc, team, operator, state, names, me_id)
+    except (Problem, OSError, NotStored) as error:
+        if access := state_access_error(state, error):
+            stop_with(f"{access}. Check {factory_command('status')} before retrying up.", 3)
+        raise
     finally:
         os.close(lock)
 
@@ -5576,7 +5629,7 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
     try:
         box = log.read_box()[1]
     except (LogDamage, OSError) as error:
-        stop_with(f"the message log cannot be read: {error}")
+        stop_with(f"the message log cannot be read: {state_error(state, error)}")
     unfinished = sorted({r["labels"].get("factory.member") for r in hc.list(team)
                          if r["labels"].get("factory.down") and r["labels"].get("factory.kind") == "member"}
                         & set(names))
@@ -5599,7 +5652,8 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
     try:
         current = update_team(state, reset=current is None, lost=lost, **facts)
     except TeamUnreadable as error:                  # a read error proves no damage: leave the file as it is
-        print(f"{state}/team.json could not be read ({error.__cause__ or error}); it was left as it is and no member"
+        detail = state_access_error(state, error) or error.__cause__ or error
+        print(f"{state}/team.json could not be read ({detail}); it was left as it is and no member"
               f" was started. Run {factory_command('up')} again", file=sys.stderr)
         sys.exit(3)
     if lost and box.msgs:                            # the operator's §9.6 exception: resume, but say so
@@ -5625,7 +5679,7 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
         try:
             rows, warnings = log.leftovers()
         except (LogDamage, OSError) as error:
-            print(f"warning: leftover message files could not be checked: {error}", file=sys.stderr)
+            print(f"warning: leftover message files could not be checked: {state_error(state, error)}", file=sys.stderr)
         else:
             for line in format_leftovers(rows):
                 print(line)
@@ -5634,7 +5688,7 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
     try:
         keeper = ensure_keeper(cfg, state, hc, view, force=True)   # also when every member runs: delivery comes back
     except (Problem, HcDown, HcError, OSError, LogDamage) as error:
-        stop_with(f"the keeper could not start: {error}. No member was started.", 3)
+        stop_with(f"the keeper could not start: {state_error(state, error)}. No member was started.", 3)
     if not plans:
         _place_team(cfg, state, hc, team, me, keeper, {})
         return
@@ -5653,14 +5707,19 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
         try:
             record = start_member(cfg, state, hc, m, operator, sess)
         except Problem as error:
-            failed[m["name"]] = f"{error.what} ({error.fix})"
+            failed[m["name"]] = state_access_error(state, error) or f"{error.what} ({error.fix})"
+            return
+        except OSError as error:
+            if not (access := state_access_error(state, error)):
+                raise
+            failed[m["name"]] = access
             return
         if not sess["resume"]:                       # before its brief: a late one must not leave the old entry newest
             try:
                 launch_entry(state, m, record["address"], "new", None)
             except (OSError, LogDamage, Problem) as error:
                 _remove_record(hc, record)           # an unrecorded fresh launch could let an old conversation back
-                failed[m["name"]] = f"its fresh launch could not be recorded ({error}), so up stopped it"
+                failed[m["name"]] = f"its fresh launch could not be recorded ({state_error(state, error)}), so up stopped it"
                 again = factory_command("up", m["name"], *(["--fresh"] if args.fresh else []))
                 fixes[m["name"]] = f"fix {state / SESSIONS}, then {again}"
                 return None
@@ -5727,13 +5786,13 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
         try:
             ident, _, warning = log.add(operator, [n], message_for(cfg, m, roster, operator, closing), kind="brief")
         except NotStored as error:
-            failed[n] = f"its brief was not stored: {error.detail}"
+            failed[n] = f"its brief was not stored: {state_error(state, error)}"
             continue
         except LogDamage as error:
             failed[n], fixes[n] = f"its brief was not stored: {error}", f"repair the log, then {factory_command('up')}"
             continue
         except OSError as error:                     # the storage outcome is unknown: never a second brief
-            failed[n] = f"its brief may be stored: {error}"
+            failed[n] = f"its brief may be stored: {state_error(state, error)}"
             fixes[n] = f"{factory_command('inbox', '--for', n)}, and {factory_command('status')}"
             continue
         if warning:
@@ -5744,7 +5803,7 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
     for n, (ident, terminal, _) in briefs.items():
         outcome = outcomes[n]
         if isinstance(outcome, Exception):
-            failed[n] = f"brief {ident} is stored; its outcome could not be read ({outcome})"
+            failed[n] = f"brief {ident} is stored; its outcome could not be read ({state_error(state, outcome)})"
             fixes[n] = factory_command("status")
             continue
         lines, confirmed = _brief_lines(n, ident, outcome, terminal)
@@ -5760,7 +5819,7 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
         try:
             log.add(operator, others, f"Joined the team: {news}. No reply needed.")
         except (LogDamage, NotStored, OSError) as error:
-            print(f"warning: the news of who joined was not stored: {error}", file=sys.stderr)
+            print(f"warning: the news of who joined was not stored: {state_error(state, error)}", file=sys.stderr)
     if starts:
         print(f"Read {SKILL / 'references' / 'leading.md'} before assigning the first task. "
               "Wait for each started member's ready or pickup report before assigning them work. "
@@ -5799,7 +5858,7 @@ def cmd_down(args):
     except HcDown as error:
         stop_with(f"hc is not reachable: {error}")
     except Problem as error:
-        stop_with(f"{error.what}; {error.fix}")
+        stop_with(state_access_error(None, error) or f"{error.what}; {error.fix}")
     names = selected_names(cfg, args.names)
     team = team_key(cfg.root)
     lock = lifecycle_lock(state)
@@ -5808,9 +5867,15 @@ def cmd_down(args):
             view = _operator_pane(hc, team, "down")
             try:
                 require_current_keeper(cfg, state, hc, view)
-                hold_for_cancel(state, names)
             except Problem as error:
                 stop_with(f"{error.what}; {error.fix}")
+            try:
+                hold_for_cancel(state, names)
+            except (Problem, LogDamage, OSError) as error:
+                if access := state_access_error(state, error):
+                    stop_with(f"the holds could not be confirmed. {access}. Check {factory_command('status')}"
+                              " before retrying.", 1)
+                stop_with(f"{error.what}; {error.fix}" if isinstance(error, Problem) else str(error))
         code = _down(cfg, hc, team, state, names)
         if getattr(args, "cancel", False):           # held first, so one not stopped is held while running
             with contextlib.suppress(HcDown, HcError):
@@ -5841,7 +5906,8 @@ def _stop(hc, log, state, name, record):
     try:
         mark_stopped(state, [address], log.read_box()[1])
     except (Problem, ValueError, OSError, LogDamage) as error:
-        print(f"@{name} stopped, but the stop could not be recorded ({error}); its record {address} is kept."
+        print(f"@{name} stopped, but the stop could not be recorded ({state_error(state, error)});"
+              f" its record {address} is kept."
               f" Run {factory_command('down', name)} again.")
         return False
     return True
@@ -5864,7 +5930,7 @@ def _down(cfg, hc, team, state, names):
     try:
         box = log.read_box()[1]
     except (LogDamage, OSError) as error:
-        print(f"sessions cannot be saved ({error}): members left running")
+        print(f"sessions cannot be saved ({state_error(state, error)}): members left running")
         return 1
     deferred_before = {(msg["id"], name) for msg, name in box.pending() if msg.get("no_wake") and name in names}
     before_stop = box.highest
@@ -5902,7 +5968,8 @@ def _down(cfg, hc, team, state, names):
             held = (read_team(state).get("held") or {})
             kept = {n: len(held_waiting(box, n)) for n in stopped if n in held}
         except (LogDamage, OSError, NotStored, Problem) as error:
-            print(f"queued messages to the stopped members were not dropped ({error}); their records are kept."
+            print(f"could not finish dropping queued messages to the stopped members ({state_error(state, error)});"
+                  " their records are kept."
                   f" Run {factory_command('down', *stopped)} again.")
             return 1
         for name, word in stopped.items():
@@ -5948,7 +6015,7 @@ def _down(cfg, hc, team, state, names):
         try:
             update_team(state, up=False)
         except (Problem, ValueError, OSError, LogDamage) as error:
-            print(f"the team could not be marked down: {error}")
+            print(f"the team could not be marked down: {state_error(state, error)}")
             code = 1
         print(f"run {factory_command('up')} to bring members back")
     return code

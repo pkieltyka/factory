@@ -2559,7 +2559,7 @@ class ReplaceTests(TeamCase):
                 code, out, err = self.say(self.operator, "lead-dev", "--replaces", str(old), "correction")
                 self.assertEqual((code, out), (2, ""), err)
                 self.assertIn(os.strerror(number), err)
-                self.assertIn(f"this command needs access to Factory's state directory at {self.state_dir}", err)
+                self.assertIn(f"this command needs write access to Factory's state directory at {self.state_dir}", err)
                 self.assertNotIn("30 s", err)
                 self.assertEqual(self.log.path.read_bytes(), before)
 
@@ -6532,6 +6532,115 @@ class CancelTests(TeamCase):
         self.deliver()
         self.assertEqual(self.outcome(waiting), {**self.outcome(waiting), "o": "queued", "why": "held"})
         self.assertIn("lead-dev", self.held())
+
+
+@fake_only
+class StateAccessTests(TeamCase):
+    def setUp(self):
+        super().setUp()
+        self.operator, _ = self.terminal("operator", kind="operator")
+        self.term, _ = self.terminal("lead-dev")
+
+    def deny_open(self, name, *, after=0, read=False):
+        real_open = factory.private_open
+        attempts = 0
+
+        def denied(path, flags, *args, **kwargs):
+            nonlocal attempts
+            reading = flags & os.O_ACCMODE == os.O_RDONLY
+            if path == name and reading == read:
+                attempts += 1
+                if attempts > after:
+                    number = errno.EACCES if read else errno.EROFS
+                    raise OSError(number, os.strerror(number), path)
+            return real_open(path, flags, *args, **kwargs)
+
+        return patch.object(factory, "private_open", denied)
+
+    def assert_access(self, output, number=errno.EROFS):
+        self.assertIn(f"this command needs write access to Factory's state directory at {self.state_dir}", output)
+        self.assertIn(os.strerror(number), output)
+        self.assertNotIn("Traceback", output)
+        self.assertNotIn("Check the disk", output)
+        self.assertNotIn("30 s", output)
+
+    def test_lifecycle_lock_denial_changes_no_team_state(self):
+        factory.set_held(self.state_dir, ["lead-dev"], True)
+        self.add("lead-dev", "waiting")
+        team, log = self.state_dir / "team.json", self.log.path
+        original = team.read_bytes(), log.read_bytes()
+        for command in (["cancel"], ["down"], ["down", "--cancel"], ["up"], ["release"]):
+            with self.subTest(command=command), self.deny_open("up.lock"):
+                code, out, err = self.cmd(self.operator, *command, "lead-dev")
+                self.assertEqual((code, out), (2, ""), err)
+                self.assert_access(err)
+                self.assertIn("Nothing was changed.", err)
+            self.assertEqual((team.read_bytes(), log.read_bytes()), original)
+        for method in ("terminal.run", "terminal.kill", "terminal.interrupt", "terminal.label", "terminal.send"):
+            self.assertFalse(self.fake.calls(method))
+
+    def test_plain_say_denied_at_log_append_uses_the_shared_message(self):
+        self.add("lead-dev", "earlier")
+        before = self.log.path.read_bytes()
+        with self.deny_open(factory.Log.LOG):
+            code, out, err = self.say(self.operator, "lead-dev", "new message")
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn("not stored:", err)
+        self.assert_access(err)
+        self.assertEqual(self.log.path.read_bytes(), before)
+
+    def test_drop_denied_on_initial_team_read_is_a_refusal(self):
+        ident = self.add("lead-dev", "still waiting")
+        before = self.log.path.read_bytes()
+        with self.deny_open("team.json", read=True):
+            code, out, err = self.cmd(self.operator, "drop", str(ident))
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn("nothing dropped:", err)
+        self.assertNotIn("may be incomplete", err)
+        self.assert_access(err, errno.EACCES)
+        self.assertEqual(self.log.path.read_bytes(), before)
+
+    def test_drop_keeps_report_for_each_copy_after_read_only_failure(self):
+        first, second = self.add("lead-dev", "first"), self.add("lead-dev", "second")
+        with self.deny_open(factory.Log.LOG, after=1):
+            code, out, err = self.cmd(self.operator, "drop", str(first), "--for", "lead-dev", str(second))
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("the drop may be incomplete", err)
+        self.assert_access(err)
+        self.assertIn(f"message {first} for @lead-dev: dropped", out)
+        self.assertIn(f"message {second} for @lead-dev: not dropped", out)
+        self.assertEqual((self.outcome(first)["o"], self.outcome(second)["o"]), ("dropped", "queued"))
+
+    def test_release_keeps_hold_after_one_of_two_drops(self):
+        factory.set_held(self.state_dir, ["lead-dev"], True)
+        first, second = self.add("lead-dev", "first"), self.add("lead-dev", "second")
+        with self.deny_open(factory.Log.LOG, after=1):
+            code, out, err = self.cmd(self.operator, "release", "lead-dev", "--drop-queued")
+        self.assertEqual(code, 1, out + err)
+        self.assert_access(out)
+        self.assertIn("@lead-dev stays held", out)
+        self.assertIn(f"dropped so far: #{first}", out)
+        self.assertEqual((self.outcome(first)["o"], self.outcome(second)["o"]), ("dropped", "queued"))
+        self.assertIn("lead-dev", factory.read_team(self.state_dir)["held"])
+
+    def test_release_reports_the_drop_when_the_final_hold_write_is_uncertain(self):
+        factory.set_held(self.state_dir, ["lead-dev"], True)
+        ident = self.add("lead-dev", "waiting")
+        set_held = factory.set_held
+
+        def write_then_fail(*args, **kwargs):
+            set_held(*args, **kwargs)
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+
+        with patch.object(factory, "set_held", side_effect=write_then_fail):
+            code, out, err = self.cmd(self.operator, "release", "lead-dev", "--drop-queued")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(f"dropped: #{ident}", out)
+        self.assertNotIn("stays held", out + err)
+        self.assertNotIn("Nothing was changed", out + err)
+        self.assert_access(err)
+        self.assertEqual(self.outcome(ident)["o"], "dropped")
+        self.assertNotIn("held", factory.read_team(self.state_dir))
 
 
 class CliTests(TeamCase):

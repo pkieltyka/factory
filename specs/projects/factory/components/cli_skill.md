@@ -49,6 +49,8 @@ Removed: `wait`, `prompt`, `continue`, `up --restart`, `up --no-brief`, `wait --
 
 When `up` starts or resumes any member, it prints one reminder to read `references/leading.md` before the first assignment and wait for each started member's ready or pickup report. Delivery of the brief and receipt of the report are separate events.
 
+`up`, `down`, `cancel`, `release`, `say` and `drop` need write access to Factory's state directory. Permission and read-only failures name the directory and the error. A refusal at the first lifecycle lock leaves the team unchanged. If an operation has already begun, use its reported outcomes and check status or inbox before retrying.
+
 ### `say`
 
 Steps: `resolve_team` → `record_session` when the caller is a member ([launch_layout.md](launch_layout.md) §3) → validate → read text → `log.add` → `ensure_keeper` → wait ([message_log.md](message_log.md)) → print. Every `hc` call uses `Hc(expect_core=<team.json core>)`, so a pane whose environment points at another core is refused before anything is written.
