@@ -5123,8 +5123,9 @@ def _release(cfg, hc, team, state, names, drop):
         waiting = held_waiting(box, name)
         deferred = [ident for ident in waiting if box.msgs[ident].get("no_wake")]
         if deferred:
-            print(f"released @{name}: {len(waiting) - len(deferred)} ordinary messages waiting."
-                  f" Deferred updates ({_ids(deferred)}) can be listed with the next ordinary send.")
+            ordinary = [ident for ident in waiting if not box.msgs[ident].get("no_wake")]
+            print(f"released @{name}: ordinary messages waiting ({_ids(ordinary) or 'none'})."
+                  f" Deferred updates ({_ids(deferred)}) wait for a later ordinary message with room for their IDs.")
             continue
         print(f"released @{name}: {len(waiting)} messages will be delivered in order ({_ids(waiting)})" if waiting
               else f"released @{name}: nothing was waiting")

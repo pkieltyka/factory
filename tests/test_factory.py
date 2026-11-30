@@ -5720,7 +5720,7 @@ class CancelTests(TeamCase):
         update = self.log.add("operator", ["lead-dev"], "routine update", no_wake=True)[0]
         code, out, err = self.cmd(self.operator, "release", "lead-dev")
         self.assertEqual(code, 0, out + err)
-        self.assertIn(f"Deferred updates (#{update}) can be listed with the next ordinary send.", out)
+        self.assertIn(f"Deferred updates (#{update}) wait for a later ordinary message with room for their IDs.", out)
         self.deliver()
         self.assertEqual(self.outcome(update)["o"], "queued")
 
