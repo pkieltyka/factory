@@ -4669,6 +4669,28 @@ class KeeperTests(TeamCase):
         self.assertEqual(self.outcome(wake)["o"], "delivered")
         self.assertEqual(self.outcome(last)["o"], "queued")
 
+    @fake_only
+    def test_hold_at_claim_prevents_the_update_and_its_anchor_from_being_typed(self):
+        term, agent_log = self.member()
+        update = self.add("lead-dev", "deferred update", no_wake=True)
+        wake = self.add("lead-dev", "ordinary wake")
+        claim = self.keeper.log.claim_many
+
+        def held_before_claim(*args, **kwargs):
+            factory.set_held(self.state_dir, ["lead-dev"], True)
+            return claim(*args, **kwargs)
+
+        with patch.object(self.keeper.log, "claim_many", side_effect=held_before_claim):
+            self.deliver()
+        self.assertEqual(self.inputs(term, agent_log), [])
+        self.assertEqual([self.outcome(ident)["o"] for ident in (update, wake)], ["queued", "queued"])
+        self.assertFalse(self.keeper.inflight)
+        factory.set_held(self.state_dir, ["lead-dev"], False)
+        self.deliver()
+        wire, = self.inputs(term, agent_log)
+        self.assertIn(f"#{update} from pm", wire)
+        self.assertEqual([self.outcome(ident)["o"] for ident in (update, wake)], ["delivered", "delivered"])
+
     def test_queued_jobs_keep_their_own_recipient_and_text(self):
         lead, lead_log = self.member()
         reviewer, reviewer_log = self.terminal("reviewer")

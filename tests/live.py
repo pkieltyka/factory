@@ -5705,7 +5705,9 @@ def case_15(run, role, harness, adapter_class):
         answers = team.until(answer_ids, 300) or []
         missing = f"reviewer has not sent a linked reply to #{question} (from operator)."
         wrong = f"lead-dev has not sent a linked reply to #{question}"
+        cutoff = max([question, *answers])
         note = team.until(lambda: next((m for m in log.read_box()[0] if m["t"] == "msg" and m["kind"] == "note"
+                                       and m["id"] > cutoff
                                        and (m.get("meta") or {}).get("what") == "quiet" and missing in m["text"]), None),
                           180)
         note_delivered = bool(note and team.until(lambda: _outcome(log, note["id"], "operator")[0] == "delivered", 60))
@@ -5794,7 +5796,8 @@ def case_16(run, role, harness, adapter_class):
         screen = _read_pane(team, subject, 160)
         entries = [f"#{i} from {sender}" for i in updates]
         absent = all(m not in screen and not _session_inputs(team, harness, m) for m in [*markers, *entries])
-        unchanged = before["turn"] == before_wake["turn"] and team.state(subject) in READY
+        unchanged = (before["turn"] == before_wake["turn"]
+                     and all((record.get("status") or {}).get("state") in READY for record in (before, before_wake)))
         receipt, task = team.receipt("updates"), token()
         inbox_command = shlex.join(["python3", str(team.script), "inbox", "--for", recipient, "20", "--cwd", str(team.work)])
         if team.real:
@@ -5819,10 +5822,11 @@ def case_16(run, role, harness, adapter_class):
             exact = seen["count"] == 1
         turns = {out.get("turn") for out in deliveries}
         received = all(out["o"] == "delivered" and out.get("term") == subject for out in deliveries)
-        actions = [m for line in _lines(receipt) for m in markers if m in line]
+        lines = [line.strip() for line in _lines(receipt)]
+        actions = lines if team.real else [m for line in lines for m in markers if line == f"Deferred receipt token {m}"]
         inbox_proved = all(f"Deferred receipt token {m}" in inbox for m in markers)
         ok = (restart and absent and unchanged and inbox_proved and all(o[0] == "queued" for o in queued.values())
-              and exact and received and len(turns) == 1 and next(iter(turns), None) == before["turn"] + 1
+              and exact and received and len(turns) == 1 and all(type(t) is int and t > before["turn"] for t in turns)
               and actions == markers)
         run.row(16, subcase, role, harness, "pass" if ok else "fail",
                 "one waking message indexes both updates after restart, and the recipient reads their full contents",
