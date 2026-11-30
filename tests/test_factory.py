@@ -3369,6 +3369,26 @@ class QuietTests(TeamCase):
         self.assertEqual(self.outcome(note, "operator")["o"], "dropped")
         self.assertEqual(self.fake.sent(self.operator), [])
 
+    def test_work_committed_after_freshness_check_invalidates_note_claim(self):
+        note = self.pending_quiet_note()
+        claim = self.log.claim_many
+        reports = []
+
+        def interleave(box, recipient, messages, term, **options):
+            reports.append(self.log.add("lead-dev", ["operator"], "ready to integrate")[0])
+            return claim(box, recipient, messages, term, **options)
+
+        with patch.object(self.keeper.log, "claim_many", side_effect=interleave):
+            self.keeper.tick()
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(self.outcome(note, "operator")["o"], "queued")
+        self.assertEqual(self.jobs, [])
+        self.keeper.tick()
+        self.run_jobs()
+        self.keeper.tick()
+        self.assertEqual(self.outcome(note, "operator")["why"], "no longer true")
+        self.assertEqual(self.fake.sent(self.operator), self.wires(*reports, recipient="operator"))
+
     def test_a_note_goes_to_the_operator_the_fresh_view_names(self):
         real = factory.Keeper._quiet
 
@@ -4248,11 +4268,11 @@ class KeeperTests(TeamCase):
         ident = self.add("lead-dev")
         claim = self.keeper.log.claim_many
 
-        def change_before_claim(box, recipient, messages, terminal):
+        def change_before_claim(box, recipient, messages, terminal, **options):
             before = self.log.path.stat()
             self.log.path.write_bytes(self.log.path.read_bytes().replace(b'"first"', b'"fixed"'))
             os.utime(self.log.path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000))
-            return claim(box, recipient, messages, terminal)
+            return claim(box, recipient, messages, terminal, **options)
 
         with patch.object(self.keeper.log, "claim_many", side_effect=change_before_claim):
             self.keeper.tick()
@@ -7226,6 +7246,32 @@ class HcCheckTests(unittest.TestCase):
 
 
 class QualifyJudgeTests(unittest.TestCase):
+    def test_claude_pasted_input_excludes_api_copy_and_keeps_body_bytes(self):
+        import live
+        header = "[message 1 | from architect | to lead-dev | sent 2026-11-28T22:30:45Z]"
+        text = header + "\nUse `@scope/pkg` and a@example.org.\n"
+        record = {"type": "user", "message": {"role": "user", "content":
+                  f'\n\n<pasted_content id="1234">\n{text}\n</pasted_content>\n'}}
+        self.assertEqual(live._user_text(record), text)
+        self.assertIsNone(live._user_text({**record, "type": "api-request-blob"}))
+        self.assertIsNone(live._user_text({"type": "assistant", "message": record["message"]}))
+
+    def test_claude_nested_peer_attachment_is_linked_to_its_input(self):
+        import live
+        text = "[from @architect]\nQualification TEST."
+        user = {"type": "user", "uuid": "u1", "parentUuid": "previous",
+                "message": {"role": "user", "content": text}}
+        first = {"type": "attachment", "uuid": "a1", "parentUuid": "u1",
+                 "attachment": {"type": "peer_mention", "mention": "@reviewer"}}
+        nested = {"type": "attachment", "uuid": "a2", "parentUuid": "a1",
+                  "attachment": {"type": "peer_mention", "mention": "@architect"}}
+        prose = {"type": "assistant", "uuid": "p1", "parentUuid": "a1",
+                 "message": {"role": "assistant", "content": [{"type": "text", "text": "peer_mention @architect"}]}}
+        with patch.object(live, "_session_records", return_value=[[user, first, nested]]):
+            self.assertTrue(live._claude_input_facts(None, "TEST", text)["peer_mention"])
+        with patch.object(live, "_session_records", return_value=[[user, first, prose]]):
+            self.assertFalse(live._claude_input_facts(None, "TEST", text)["peer_mention"])
+
     """The false-pass paths @architect-2 named in the first PR's review."""
 
     def trials(self, *seconds, idle=True, outcome="delivered"):

@@ -1336,7 +1336,7 @@ class Log:
             return current
         return None
 
-    def claim_many(self, box, recipient, messages, term):
+    def claim_many(self, box, recipient, messages, term, *, still_eligible=None):
         """Claim a whole selection before typing anything. Return the validated message records in order."""
         ids = [msg["id"] for msg in messages]
         if ids != sorted(set(ids)):
@@ -1346,9 +1346,12 @@ class Log:
             current = tuple(self._queued_message(box, msg, recipient) for msg in messages)
             if any(msg is None for msg in current):
                 return ()
+            if still_eligible is not None and not all(still_eligible(msg) for msg in current):
+                return ()
             for ident in ids:
                 rec = self._check_out(box, ident, recipient, "sending", {"term": term})
-                self._out_locked(box, rec)
+                if not self._out_locked(box, rec):
+                    raise NotStored(False, f"claim of message {ident} for {recipient} did not write")
             return current
 
     def drop_selected(self, box, message, recipient, reason):
@@ -2371,16 +2374,20 @@ class Keeper:
             fresh = team_view(self.hc, self.team["team"])
             self.log.refresh(self.box)
         except (Problem, HcDown, HcError, LogDamage, OSError):
-            return [], view
+            return [], view, None
         if route(fresh) != selected_route or self._batch_mode(name, fresh) != self._batch_mode(name, view):
-            return [], fresh
+            return [], fresh, None
+
+        def still_eligible(msg):
+            return not _quiet_or_ready_note(msg) or self._true_in(msg, fresh, team, now)
+
         kept = []
         for msg in messages:
-            if not _quiet_or_ready_note(msg) or self._true_in(msg, fresh, team, now):
+            if still_eligible(msg):
                 kept.append(msg)
             elif not self._drop_selected(msg, name, "no longer true"):
-                return [], fresh
-        return kept, fresh
+                return [], fresh, None
+        return kept, fresh, still_eligible
 
     def _true_in(self, msg, view, team, now):
         operator = view.operator
@@ -2454,11 +2461,14 @@ class Keeper:
             messages, drops = eligible_messages(name, self.box, ready)
             for old, reason in drops:
                 self._drop_selected(old, name, reason)
-            route = view
-            if not self._batch_mode(name, view):
+            route, still_eligible = view, None
+            batching = self._batch_mode(name, view)
+            if not batching and messages and not _quiet_or_ready_note(messages[0]):
                 messages = messages[:1]
             if any(_quiet_or_ready_note(msg) for msg in messages):
-                messages, route = self._fresh_candidates(name, messages, view, now)
+                messages, route, still_eligible = self._fresh_candidates(name, messages, view, now)
+            if not batching:
+                messages = messages[:1]
             if not messages:
                 continue
             msg = messages[0]
@@ -2473,7 +2483,7 @@ class Keeper:
                     continue
                 action, detail = "queue", ["gone"]
             if action == "send":
-                self._claim(messages, name, *detail)
+                self._claim(messages, name, *detail, still_eligible=still_eligible)
                 continue
             why = detail[0]
             outcome = "queued" if action == "queue" else "dropped"
@@ -2487,11 +2497,11 @@ class Keeper:
             else:
                 self._record(msg, name, outcome, why=why)
 
-    def _claim(self, messages, name, term, cond=None):
+    def _claim(self, messages, name, term, cond=None, *, still_eligible=None):
         count, notice = batch_prefix(messages, name)
         if self.stop:
             return
-        claimed = self.log.claim_many(self.box, name, messages[:count], term)
+        claimed = self.log.claim_many(self.box, name, messages[:count], term, still_eligible=still_eligible)
         if not claimed or self.stop:
             return
         wire = "\n".join(pane_message(msg, name) for msg in claimed)

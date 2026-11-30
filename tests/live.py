@@ -2785,6 +2785,8 @@ def subcases(case, role, harness=None):
     if case == 13 and harness != "claude":
         excluded = ("claude-mentions",)
     if case == 14:
+        if harness not in ("claude", "codex", "omp"):
+            return []
         excluded = ("batch", "overflow") if harness == "claude" else ("steering",)
     return [(name, measured) for name, roles, measured in CASES[case] if roles in ("both", role)
             and name not in excluded]
@@ -5232,6 +5234,8 @@ def cross_owner_pane(run, fixture):
 
 def _user_text(record):
     """Only a harness's submitted user input, excluding tool results and assistant quotations."""
+    if record.get("type") not in ("user", "message", "response_item"):
+        return None
     msg = record.get("message") or {}
     if record.get("type") == "response_item":
         msg = record.get("payload") or {}
@@ -5239,7 +5243,8 @@ def _user_text(record):
         return None
     content = msg.get("content")
     if isinstance(content, str):
-        return content
+        wrapped = re.fullmatch(r'\s*<pasted_content id="[^"]+">\n(.*)\n</pasted_content>\s*', content, re.DOTALL)
+        return wrapped[1] if wrapped else content
     return "".join(part.get("text", "") for part in content or []
                    if isinstance(part, dict) and part.get("type") in ("text", "input_text"))
 
@@ -5377,14 +5382,16 @@ def _claude_input_facts(team, marker, expected):
                 continue
             if not text.startswith(expected.splitlines()[0]):
                 continue
-            parent = row.get("uuid")
+            ancestors = {row.get("uuid")}
             following = []
             for record in rows[i + 1:]:
                 if _user_text(record) and not record.get("isMeta") and record.get("toolUseResult") is None:
                     break
-                following.append(record)
+                if record.get("uuid") and record.get("parentUuid") in ancestors:
+                    ancestors.add(record["uuid"])
+                    following.append(record)
             mentions = [r["attachment"].get("mention") for r in following if r.get("type") == "attachment"
-                        and r.get("parentUuid") == parent and (r.get("attachment") or {}).get("type") == "peer_mention"]
+                        and (r.get("attachment") or {}).get("type") == "peer_mention"]
             sends = [c for r in following if r.get("type") == "assistant"
                      for c in (r.get("message") or {}).get("content", [])
                      if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "SendMessage"]
@@ -5420,7 +5427,7 @@ def _claude_mentions(team, member, run, role):
     facts = {}
     for key, (prefix, body) in controls.items():
         marker = token()
-        prompt = f"{prefix}\nQualification {marker}. Reply only done, without any tools.\n{body}\n"
+        prompt = f"{prefix}\nQualification {marker}. Reply done. {body}".rstrip() + "\n"
         team.send(member, prompt)
         if team.until(lambda: team.state(member) in READY, 180):
             facts[key] = team.until(lambda marker=marker, prompt=prompt: _claude_input_facts(team, marker, prompt), 10)
@@ -5465,6 +5472,18 @@ def _qa_member_backlog(team, log, member, bodies, prefix):
         release.touch()
 
 
+def _expected_input(module, records, ids, notice=""):
+    """Rebuild the expected input from the independently retained authored bodies."""
+    raw = {m["id"]: m for m in records if m["t"] == "msg" and m["id"] in ids}
+    envelopes = []
+    for ident in ids:
+        msg = raw[ident]
+        body = msg["text"]
+        envelopes.append(module.message_header(msg, "lead-dev") + "\n" + body
+                         + ("" if body.endswith("\n") else "\n"))
+    return "\n".join(envelopes) + ("\n" + notice if notice else "")
+
+
 def case_14(run, role, harness, adapter_class):
     """Between-turns recipients see a correction in the same input. A Claude member still steers."""
     if harness not in ("codex", "omp", "claude"):
@@ -5502,10 +5521,9 @@ def case_14(run, role, harness, adapter_class):
         actual = [line for line in lines if line in [*markers, obsolete, held["finished"]]]
         all_together = []
         if between:
-            raw = {m["id"]: m for m in records if m["t"] == "msg" and m["id"] in ids}
-            wire = "\n".join(module.pane_message(raw[i], "lead-dev") for i in ids).rstrip("\n")
+            wire = _expected_input(module, records, ids).rstrip("\n")
             user_inputs = _session_inputs(team, harness, markers[0])
-            all_together = [wire in inp for inp in user_inputs]
+            all_together = [wire == inp.rstrip("\n") for inp in user_inputs]
         proof = {"peer": peer, "ids": ids, "terminal": member, "working_at_release": held["working"],
                  "start_turn": held["start_turn"], "outcomes_before_release": held["outcomes"],
                  "markers_before_release": [m for m in markers if m in held["screen_before"]],
@@ -5548,7 +5566,10 @@ def _case_14_overflow(team, view, log, member, run, role, harness):
     deliveries = [box.outcome(i, "lead-dev") for i in ids]
     tail_header = module.message_header(box.msgs[tail], "lead-dev")
     raw = {m["id"]: m for m in records if m["t"] == "msg" and m["id"] in ids}
-    prefix = "\n".join(module.pane_message(raw[i], "lead-dev") for i in ids[:2])
+    module.Config(team.work)                       # the team's cwd is part of the rendered lookup command
+    count, footer = module.batch_prefix([raw[i] for i in ids], "lead-dev")
+    expected_prefix = _expected_input(module, records, ids[:2], footer).rstrip("\n")
+    expected_tail = _expected_input(module, records, [tail]).rstrip("\n")
     seen = False
     if team.real:
         for which, path in qa_transcripts([team.dir], labelled=True):
@@ -5564,17 +5585,18 @@ def _case_14_overflow(team, view, log, member, run, role, harness):
     else:
         seen = True   # the fake does not interpret the notice; the keeper/replay test checks queued inbox output
     first_inputs = _session_inputs(team, harness, markers[0])
+    tail_inputs = _session_inputs(team, harness, markers[2])
     notice = f"1 more message (#{tail}) was waiting at this send"
-    whole_prefix = sum(prefix in inp and notice in inp and markers[2] not in inp
-                       and len(inp.encode("utf-8")) <= module.BATCH_BYTES for inp in first_inputs) == 1
+    whole_prefix = count == 2 and [s.rstrip("\n") for s in first_inputs] == [expected_prefix]
+    whole_tail = [s.rstrip("\n") for s in tail_inputs] == [expected_tail]
     turns = [d.get("turn") for d in deliveries]
-    ok = (held["working"] and all(o[0] == "queued" for o in held["outcomes"]) and seen and whole_prefix
+    ok = (held["working"] and all(o[0] == "queued" for o in held["outcomes"]) and seen and whole_prefix and whole_tail
           and all(d["o"] == "delivered" and d.get("term") == member for d in deliveries)
           and all(type(t) is int for t in turns) and turns[0] == turns[1] < turns[2]
           and [m for m in _lines(work) if m in markers] == markers)
     run.row(14, "overflow", role, harness, "pass" if ok else "fail",
             "a complete first input names the queued tail, read through inbox before the tail arrives",
-            proof={"ids": ids, "deliveries": deliveries, "whole_prefix": whole_prefix,
+            proof={"ids": ids, "deliveries": deliveries, "whole_prefix": whole_prefix, "whole_tail": whole_tail,
                    "queued_tail_in_inbox": seen, "rodeo_showed_notice": notice in view.screen(),
                    "action_order": [m for m in _lines(work) if m in markers]},
             reason=None if ok else "the prefix, queued tail lookup, separate receipt or required effects were unproved")
@@ -5640,7 +5662,7 @@ def qualify(target, role=None, cases=None, json_path=None, fixture=False):
         bad = [c for c in cases if c not in CASES]
         if bad:
             raise ValueError(f"cases are 1 to 10, 13 and 14, not {bad}")
-        selected = [(r, h, c) for r, h in select_profiles(target, role) for c in cases]
+        selected = [(r, h, c) for r, h in select_profiles(target, role) for c in cases if subcases(c, r, h)]
         mode = "fixture" if fixture else "real"
     run = Qualification(mode, json_path, _versions())
     EVIDENCE["rodeo_tabs"] = None                       # probed once, by the first case that uses rodeo
