@@ -5570,7 +5570,9 @@ def _case_14_overflow(team, view, log, member, run, role, harness):
     held = _qa_member_backlog(team, log, member, bodies, "overflow")
     ids = held["ids"]
     tail, work = ids[-1], held["work"]
+    tail_sent = team.until(lambda: _outcome(log, tail, "lead-dev")[0] == "delivered", 300)
     team.until(lambda: all(m in _lines(work) for m in markers), 300)
+    settled = team.until(lambda: team.state(member) in READY, 120)
     records, box = log.read_box()
     deliveries = [box.outcome(i, "lead-dev") for i in ids]
     tail_header = module.message_header(box.msgs[tail], "lead-dev")
@@ -5579,36 +5581,58 @@ def _case_14_overflow(team, view, log, member, run, role, harness):
     count, footer = module.batch_prefix([raw[i] for i in ids], "lead-dev")
     expected_prefix = _expected_input(module, records, ids[:2], footer).rstrip("\n")
     expected_tail = _expected_input(module, records, [tail]).rstrip("\n")
-    seen = False
+    lookup = None
     if team.real:
         for which, path in qa_transcripts([team.dir], labelled=True):
             if which != harness:
                 continue
-            for call, output in tool_calls(path.read_text(errors="replace")):
-                if markers[0] in call and str(work) in call:
-                    break   # the first requested append must come after the inbox lookup
-                if (str(team.script) in invoked(call) and "inbox" in call and "--for lead-dev" in call
-                        and output and f"{tail_header}\nOutcome: queued" in output):
-                    seen = True
-                    break
-    else:
-        seen = True   # the fake does not interpret the notice; the keeper/replay test checks queued inbox output
+            lookup = _overflow_lookup(tool_calls(path.read_text(errors="replace")), team.script,
+                                      tail_header, work, markers)
+            if lookup:
+                break
     first_inputs = _session_inputs(team, harness, markers[0])
     tail_inputs = _session_inputs(team, harness, markers[2])
     notice = f"1 more message (#{tail}) was waiting at this send"
     whole_prefix = count == 2 and [s.rstrip("\n") for s in first_inputs] == [expected_prefix]
     whole_tail = [s.rstrip("\n") for s in tail_inputs] == [expected_tail]
     turns = [d.get("turn") for d in deliveries]
-    ok = (held["working"] and all(o[0] == "queued" for o in held["outcomes"]) and seen and whole_prefix and whole_tail
+    ok = (held["working"] and all(o[0] == "queued" for o in held["outcomes"]) and (lookup or not team.real)
+          and tail_sent and settled and whole_prefix and whole_tail
           and all(d["o"] == "delivered" and d.get("term") == member for d in deliveries)
           and all(type(t) is int for t in turns) and turns[0] == turns[1] < turns[2]
           and [m for m in _lines(work) if m in markers] == markers)
     run.row(14, "overflow", role, harness, "pass" if ok else "fail",
             "a complete first input names the queued tail, read through inbox before the tail arrives",
             proof={"ids": ids, "deliveries": deliveries, "whole_prefix": whole_prefix, "whole_tail": whole_tail,
-                   "queued_tail_in_inbox": seen, "rodeo_showed_notice": notice in view.screen(),
+                   "queued_tail_lookup": lookup, "settled_after_tail": bool(settled),
+                   "rodeo_showed_notice": notice in view.screen(),
                    "action_order": [m for m in _lines(work) if m in markers]},
             reason=None if ok else "the prefix, queued tail lookup, separate receipt or required effects were unproved")
+
+
+def _overflow_lookup(calls, script, header, receipt, markers):
+    """A paired candidate inbox result with the queued tail, and the subsequent effect call."""
+    matched = None
+    for index, (call, output) in enumerate(calls):
+        if str(receipt) in call and any(marker in call for marker in markers):
+            return {"lookup_call": matched, "first_effect_call": index} if matched is not None else None
+        if not output or str(script) not in invoked(call):
+            continue
+        try:
+            argv = shlex.split(call)
+        except ValueError:
+            continue
+        if "inbox" not in argv or "--for" not in argv or argv[argv.index("--for") + 1:][:1] != ["lead-dev"]:
+            continue
+        try:
+            parts = json.loads(output)
+        except ValueError:
+            parts = None
+        if isinstance(parts, list):
+            output = "\n".join(part.get("text", "") for part in parts if isinstance(part, dict))
+        if header + "\nOutcome: queued" in output:
+            matched = index
+    return None
 
 
 CROSS_FUNCTIONS = {"two-teams": cross_two_teams, "multi-down": cross_multi_down, "owner-pane": cross_owner_pane,

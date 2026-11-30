@@ -7275,6 +7275,16 @@ class QualifyJudgeTests(unittest.TestCase):
         with patch.object(live, "_session_records", return_value=[[user, first, prose]]):
             self.assertFalse(live._claude_input_facts(None, "TEST", text)["peer_mention"])
 
+    def test_overflow_reads_queued_tail_before_the_first_effect(self):
+        import live
+        script, receipt = "/qa/factory.py", "/qa/effects"
+        header = "[message 11 | from operator | to lead-dev | sent 2026-11-28T22:30:45Z]"
+        result = json.dumps([{"type": "input_text", "text": header + "\nOutcome: queued (busy)\n    Tail"}])
+        calls = [(f"python3 {script} inbox --for 'lead-dev' 1", result), (f"echo FIRST >> {receipt}", "")]
+        self.assertEqual(live._overflow_lookup(calls, script, header, receipt, ["FIRST"]),
+                         {"lookup_call": 0, "first_effect_call": 1})
+        self.assertIsNone(live._overflow_lookup(reversed(calls), script, header, receipt, ["FIRST"]))
+
     """The false-pass paths @architect-2 named in the first PR's review."""
 
     def trials(self, *seconds, idle=True, outcome="delivered"):
