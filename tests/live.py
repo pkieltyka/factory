@@ -5251,8 +5251,9 @@ def _user_text(record):
         return None
     content = msg.get("content")
     if isinstance(content, str):
-        wrapped = re.fullmatch(r'\s*<pasted_content id="[^"]+">\n(.*)\n</pasted_content>\s*', content, re.DOTALL)
-        return wrapped[1] if wrapped else content
+        wrapped = re.fullmatch(r'\s*<pasted_content id="([^"]+)">\n(.*)\n</pasted_content(?: id="\1")?>\s*',
+                               content, re.DOTALL)
+        return wrapped[2] if wrapped else content
     return "".join(part.get("text", "") for part in content or []
                    if isinstance(part, dict) and part.get("type") in ("text", "input_text"))
 

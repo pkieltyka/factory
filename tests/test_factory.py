@@ -7253,6 +7253,9 @@ class QualifyJudgeTests(unittest.TestCase):
         record = {"type": "user", "message": {"role": "user", "content":
                   f'\n\n<pasted_content id="1234">\n{text}\n</pasted_content>\n'}}
         self.assertEqual(live._user_text(record), text)
+        record["message"]["content"] = record["message"]["content"].replace("</pasted_content>",
+                                                                          '</pasted_content id="1234">')
+        self.assertEqual(live._user_text(record), text)
         self.assertIsNone(live._user_text({**record, "type": "api-request-blob"}))
         self.assertIsNone(live._user_text({"type": "assistant", "message": record["message"]}))
 

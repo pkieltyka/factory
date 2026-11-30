@@ -28,6 +28,8 @@ Team messages start with a header such as `[message 358 | from lead-dev | to ope
 
 A delivery can contain several messages in order. Read all the envelopes and any numbered overflow range in `inbox` before choosing an action. Use the IDs to avoid doing work twice when the rest arrives.
 
+Claude Code can suggest a native session when an authored message contains a literal `@name`. Factory preserves the message text. For team replies, use the bare sender name in the Factory header with `say`.
+
 Check the reported tests before accepting work. `say` prints a message ID and one outcome per recipient.
 
 | Outcome | Action |
