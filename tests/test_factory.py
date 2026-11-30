@@ -1986,6 +1986,74 @@ class TeamCase(HcBackend, unittest.TestCase):
         return self.cmd(terminal, "say", *argv)
 
 
+class MessagingArgumentsTests(unittest.TestCase):
+    def parse(self, command, *argv):
+        with patch.object(factory, "cmd_" + command.replace("-", "_")) as handler:
+            factory.main([command, *argv])
+        handler.assert_called_once()
+        return handler.call_args.args[0]
+
+    def test_say_options_before_between_and_after_names_and_message(self):
+        names, message = ["lead-dev,reviewer", "pm"], "reviewer"
+        options = [(["--replaces", "7"], "replaces", [7]),
+                   (["--replaces", "7", "--replaces", "9"], "replaces", [7, 9]),
+                   (["--needs-reply"], "needs_reply", True),
+                   (["--reply-to", "4"], "reply_to", [4]),
+                   (["--no-wake"], "no_wake", True)]
+        for flags, attribute, value in options:
+            for argv in ([*flags, *names, message], [*names, *flags, message], [*names, message, *flags]):
+                with self.subTest(argv=argv):
+                    args = self.parse("say", *argv)
+                    self.assertEqual((args.cmd, args.to, args.message), ("say", names, message))
+                    self.assertEqual(getattr(args, attribute), value)
+        args = self.parse("say", "--replaces", "7", "lead-dev", "--replaces", "9", "correction",
+                          "--replaces", "10")
+        self.assertEqual(args.replaces, [7, 9, 10])
+
+    def test_say_file_leaves_all_positionals_as_names_and_preserves_abbreviations(self):
+        args = self.parse("say", "lead-dev,", "--f", "/tmp/my draft.md", "reviewer", "--needs-repl")
+        self.assertEqual((args.to, args.file, args.message), (["lead-dev,", "reviewer"], "/tmp/my draft.md", None))
+        self.assertTrue(args.needs_reply)
+        args = self.parse("say", "lead-dev", "--reply-t", "4", "word")
+        self.assertEqual(args.reply_to, [4])
+
+    def test_say_double_dash_keeps_a_flag_like_message_literal(self):
+        args = self.parse("say", "lead-dev", "--needs-reply", "--", "--no-wake")
+        self.assertEqual((args.to, args.message), (["lead-dev"], "--no-wake"))
+        self.assertFalse(args.no_wake)
+        self.assertTrue(args.needs_reply)
+
+    def test_drop_and_release_do_not_split_their_lists_at_options(self):
+        root = "/tmp/team root"
+        drop = self.parse("drop", "7", "--f", "reviewer", "--cw", root, "9")
+        self.assertEqual((drop.cmd, drop.ids, drop.for_name, drop.cwd), ("drop", [7, 9], "reviewer", root))
+        release = self.parse("release", "--cw", root, "lead-dev", "--drop-q", "reviewer")
+        self.assertEqual((release.cmd, release.names, release.drop_queued, release.cwd),
+                         ("release", ["lead-dev", "reviewer"], True, root))
+
+    def test_cancel_and_waive_reply_already_accept_options_between_their_arguments(self):
+        cancel = self.parse("cancel", "lead-dev", "--cwd", "/tmp", "stop that")
+        self.assertEqual((cancel.name, cancel.reason, cancel.cwd), ("lead-dev", "stop that", "/tmp"))
+        for argv in (["--for", "lead-dev", "7"], ["7", "--for", "lead-dev"]):
+            waiver = self.parse("waive-reply", *argv)
+            self.assertEqual((waiver.id, waiver.for_name), (7, "lead-dev"))
+
+    def test_help_and_usage_errors_name_the_subcommand(self):
+        for command, invalid in (("say", ["lead-dev", "--cwd", "/tmp", "message"]),
+                                 ("drop", ["--for", "lead-dev", "invalid"]), ("release", ["--drop-queued"])):
+            for argv, code in ((["--help"], 0), (invalid, 2)):
+                with self.subTest(command=command, argv=argv):
+                    out, err = io.StringIO(), io.StringIO()
+                    with (contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+                          self.assertRaises(SystemExit) as exited):
+                        factory.main([command, *argv])
+                    self.assertEqual(exited.exception.code, code)
+                    output = err.getvalue() if code else out.getvalue()
+                    self.assertRegex(output, rf"^usage: .* {command} ")
+                    if command == "say" and code:
+                        self.assertIn("unrecognized arguments: --cwd", output)
+
+
 @fake_only
 class ReplyIntentTests(TeamCase):
     def setUp(self):
@@ -2269,7 +2337,7 @@ class ReplaceTests(TeamCase):
         status, out, err = self.send("lead-dev", "review a032df1")
         old = self.ident(out)
         self.assertEqual(self.outcome(old), {**self.outcome(old), "o": "queued", "why": "busy"})
-        status, out, err = self.send("lead-dev", "a032df1 merged; review 7dd05b1 instead", "--replaces", str(old))
+        status, out, err = self.send("lead-dev", "--replaces", str(old), "a032df1 merged; review 7dd05b1 instead")
         new = self.ident(out)
         self.assertEqual(status, 0, err)
         self.assertIn(f"message {old} for @lead-dev: was still waiting; it will not be delivered", out)
@@ -2469,11 +2537,68 @@ class ReplaceTests(TeamCase):
                 status, out, err = self.say(self.operator, "lead-dev", "second", "--replaces", str(old))
             self.assertEqual((status, out), (2, ""))
             self.assertTrue(err.startswith("nothing sent: the keeper could not be checked ("), err)
+            self.assertNotIn("30 s", err)
             self.assertEqual(self.log.path.read_bytes(), before)
         self.beat = (1, factory.VERSION, "t999", 0.0)               # a beat for another terminal
         with patch.object(factory, "ensure_keeper", return_value="keeper"):
             self.assertEqual(self.say(self.operator, "lead-dev", "x", "--replaces", str(old))[0], 2)
         self.assertEqual(self.log.path.read_bytes(), before)
+
+    def test_read_only_keeper_lock_refuses_say_with_state_access_guidance(self):
+        self.member(app="codex", status="working")
+        old = self.add("lead-dev", "first")
+        before = self.log.path.read_bytes()
+        real_open = factory.private_open
+        for number in (errno.EROFS, errno.EACCES):
+            def open_state(path, *args, **kwargs):
+                if path == "keeper.start":
+                    raise OSError(number, os.strerror(number), path)
+                return real_open(path, *args, **kwargs)
+
+            with self.subTest(errno=number), patch.object(factory, "private_open", open_state):
+                code, out, err = self.say(self.operator, "lead-dev", "--replaces", str(old), "correction")
+                self.assertEqual((code, out), (2, ""), err)
+                self.assertIn(os.strerror(number), err)
+                self.assertIn(f"this command needs access to Factory's state directory at {self.state_dir}", err)
+                self.assertNotIn("30 s", err)
+                self.assertEqual(self.log.path.read_bytes(), before)
+
+    def test_the_30_second_retry_for_missing_beat_requires_a_starting_keeper(self):
+        self.member(app="codex", status="working")
+        old = self.add("lead-dev", "first")
+        before = self.log.path.read_bytes()
+        keeper, _ = self.terminal("keeper", kind="keeper", status=None)
+        self.beat = None
+        created = self.hc.get(keeper)["created_ms"] / 1000
+        for age in (0, factory.BEAT_STALE + 1):
+            with (self.subTest(age=age), patch.object(factory, "ensure_keeper", return_value=keeper),
+                  patch.object(factory.time, "time", return_value=created + age)):
+                code, out, err = self.say(self.operator, "lead-dev", "--replaces", str(old), "correction")
+                self.assertEqual((code, out), (2, ""), err)
+                if age:
+                    self.assertIn("the keeper's version could not be verified", err)
+                    self.assertNotIn("30 s", err)
+                else:
+                    self.assertIn("the keeper is starting", err)
+                    self.assertIn("wait up to 30 s", err)
+                self.assertEqual(self.log.path.read_bytes(), before)
+
+    def test_missing_inline_message_refuses_without_storing(self):
+        self.member()
+        before = self.log.path.read_bytes()
+        with patch.object(factory, "require_current_keeper", side_effect=AssertionError("checked too soon")):
+            code, out, err = self.say(self.operator, "lead-dev", "--needs-reply")
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn("nothing sent: give a message or --file", err)
+        self.assertEqual(self.log.path.read_bytes(), before)
+
+    def test_dash_leading_inline_text_is_delivered_unchanged(self):
+        term = self.member()
+        code, out, err = self.send("lead-dev", "--", "--no-wake")
+        self.assertEqual(code, 0, out + err)
+        ident = self.ident(out)
+        self.assertEqual(self.outcome(ident)["o"], "delivered")
+        self.assertEqual(self.inputs(term, None)[-1].splitlines()[-1], "--no-wake")
 
     def test_replace_survives_keeper_restart(self):
         term = self.member(app="codex", status="working")

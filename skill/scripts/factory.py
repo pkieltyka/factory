@@ -3263,19 +3263,30 @@ def require_current_keeper(cfg, state, hc, view):
     runs this script's version. ensure_keeper returns any healthy keeper, and an older one serves for up to 30 s
     after an update. On a stopped team, check for an image still serving its last tick without starting a keeper.
     Raises Problem (nothing stored) otherwise."""
-    retry = "it replaces itself within about 30 s; run this command again then"
+    check_status = f"run {factory_command('status')}"
     try:
         term = ensure_keeper(cfg, state, hc, view)
         if term is None:
             current = team_view(hc, team_key(cfg.root)).keeper
             term = current["address"] if current is not None else None
-        beat = read_beat(state) if term is not None else None
+        if term is None:
+            return
+        beat = read_beat(state)
+        keeper = hc.get(term) if beat is None or beat[2] != term else None
     except (Problem, HcDown, HcError, OSError, LogDamage) as error:
-        raise Problem(f"the keeper could not be checked ({error})", retry) from error
-    if term is not None and (beat is None or beat[2] != term or beat[1] != VERSION):
-        if beat is None or beat[2] != term:
-            raise Problem("the keeper is starting, or its version is not known yet", retry)
-        raise Problem(f"the keeper still runs Factory {beat[1]}", retry)
+        cause = error.__cause__ if isinstance(error, Problem) else error
+        if isinstance(cause, PermissionError) or isinstance(cause, OSError) and cause.errno == errno.EROFS:
+            fix = f"this command needs access to Factory's state directory at {state}"
+        else:
+            fix = error.fix if isinstance(error, Problem) else check_status
+        raise Problem(f"the keeper could not be checked ({error})", fix) from error
+    if keeper is not None:
+        if keeper["state"] == "live" and time.time() - keeper["created_ms"] / 1000 < BEAT_STALE:
+            raise Problem("the keeper is starting", "wait up to 30 s, then run this command again")
+        raise Problem("the keeper's version could not be verified", check_status)
+    if beat[1] != VERSION:
+        raise Problem(f"the keeper still runs Factory {beat[1]}",
+                      "it replaces itself within about 30 s; run this command again then")
 
 
 # ================================================================ layout (launch_layout.md §5)
@@ -6288,7 +6299,13 @@ def main(argv=None):
     keeper = sub.add_parser("keeper", help="run the team's delivery process")
     keeper.add_argument("--state", required=True)
 
-    args = ap.parse_args(argv)
+    # argparse normally stops a variable-length positional list at the first option.
+    intermixed = {"say": sy, "drop": dr, "release": rl}
+    if argv and argv[0] in intermixed:
+        args = intermixed[argv[0]].parse_intermixed_args(argv[1:])
+        args.cmd = argv[0]
+    else:
+        args = ap.parse_args(argv)
     if args.cmd == "say":
         args.message = args.to.pop() if args.file is None and len(args.to) > 1 else None
     {"init": cmd_init, "harnesses": cmd_harnesses, "check": cmd_check, "up": cmd_up, "down": cmd_down,
