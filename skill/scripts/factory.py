@@ -6286,6 +6286,16 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    interleaved = {}
+
+    def options_for(command):
+        return argparse.ArgumentParser(prog=f"{ap.prog} {command}")
+
+    def with_options(command, options, help_text):
+        parser = sub.add_parser(command, parents=[options], add_help=False, help=help_text)
+        options.print_help, options.print_usage = parser.print_help, parser.print_usage
+        interleaved[command] = parser, options
+        return parser
 
     def common(sp):
         sp.add_argument("--cwd", help="where to look for FACTORY.md and factory.toml (default: here, then parent directories)")
@@ -6319,16 +6329,18 @@ def main(argv=None):
                       help="hold their queues first: after up they report and wait, and get nothing until release")
     common(down)
 
-    cn = sub.add_parser("cancel", help="hold a member's queue, press its stop key if it works, ask it to report and wait")
+    cn_options = options_for("cancel")
+    cn_options.add_argument("--file", help="read the reason from this file")
+    common(cn_options)
+    cn = with_options("cancel", cn_options, "hold a member's queue, press its stop key if it works, ask it to report and wait")
     cn.add_argument("name", help="the member")
     cn.add_argument("reason", nargs="?", help="why, added to the notice (or --file)")
-    cn.add_argument("--file", help="read the reason from this file")
-    common(cn)
 
-    rl = sub.add_parser("release", help="end the hold after a cancel: waiting messages are delivered in order")
+    rl_options = options_for("release")
+    rl_options.add_argument("--drop-queued", action="store_true", help="list, then drop, the messages waiting for them")
+    common(rl_options)
+    rl = with_options("release", rl_options, "end the hold after a cancel: waiting messages are delivered in order")
     rl.add_argument("names", nargs="+", help="held members")
-    rl.add_argument("--drop-queued", action="store_true", help="list, then drop, the messages waiting for them")
-    common(rl)
 
     st = sub.add_parser("status", help="members and whether they are running")
     common(st)
@@ -6343,20 +6355,22 @@ def main(argv=None):
     bf.add_argument("--send", action="store_true")
     common(bf)
 
-    sy = sub.add_parser("say", help="message teammates from your member or operator pane")
+    sy_options = options_for("say")
+    sy_options.add_argument("--file", help="send this file's contents")
+    sy_options.add_argument("--needs-reply", action="store_true", help="ask each recipient for a linked reply")
+    sy_options.add_argument("--reply-to", type=int, action="append", metavar="ID", help="link a reply to a message (repeatable)")
+    sy_options.add_argument("--no-wake", action="store_true", help="queue an update for the next ordinary message")
+    sy_options.add_argument("--replaces", type=int, action="append", metavar="N",
+                            help="this message replaces message N (repeatable): a copy still waiting is never delivered")
+    sy = with_options("say", sy_options, "message teammates from your member or operator pane")
     sy.add_argument("to", nargs="+", help="recipient names separated by spaces or commas, or all for members only; "
                     "the last argument is the message unless --file")
-    sy.add_argument("--file", help="send this file's contents")
-    sy.add_argument("--needs-reply", action="store_true", help="ask each recipient for a linked reply")
-    sy.add_argument("--reply-to", type=int, action="append", metavar="ID", help="link a reply to a message (repeatable)")
-    sy.add_argument("--no-wake", action="store_true", help="queue an update for the next ordinary message")
-    sy.add_argument("--replaces", type=int, action="append", metavar="N",
-                    help="this message replaces message N (repeatable): a copy still waiting is never delivered")
 
-    dr = sub.add_parser("drop", help="drop the copies of messages that are still waiting (sender or operator)")
+    dr_options = options_for("drop")
+    dr_options.add_argument("--for", dest="for_name", help="only this recipient's copy")
+    common(dr_options)
+    dr = with_options("drop", dr_options, "drop the copies of messages that are still waiting (sender or operator)")
     dr.add_argument("ids", nargs="+", type=int, metavar="N", help="message IDs")
-    dr.add_argument("--for", dest="for_name", help="only this recipient's copy")
-    common(dr)
 
     wr = sub.add_parser("waive-reply", help="end a reply request (requester or operator)")
     wr.add_argument("id", type=int, metavar="N", help="request message ID")
@@ -6366,10 +6380,13 @@ def main(argv=None):
     keeper = sub.add_parser("keeper", help="run the team's delivery process")
     keeper.add_argument("--state", required=True)
 
-    # argparse normally stops a variable-length positional list at the first option.
-    intermixed = {"say": sy, "drop": dr, "release": rl}
-    if argv and argv[0] in intermixed:
-        args = intermixed[argv[0]].parse_intermixed_args(argv[1:])
+    if argv and argv[0] in interleaved:
+        parser, options = interleaved[argv[0]]
+        # Parse flags across the prefix. The regular parser validates the unconsumed words and the
+        # literal suffix together. An attached option value, such as --file=--, stays in the prefix.
+        end_options = argv.index("--", 1) if "--" in argv[1:] else len(argv)
+        parsed, remaining = options.parse_known_args(argv[1:end_options])
+        args = parser.parse_args([*remaining, *argv[end_options:]], namespace=parsed)
         args.cmd = argv[0]
     else:
         args = ap.parse_args(argv)

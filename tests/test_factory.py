@@ -2022,6 +2022,19 @@ class MessagingArgumentsTests(unittest.TestCase):
         self.assertEqual((args.to, args.message), (["lead-dev"], "--no-wake"))
         self.assertFalse(args.no_wake)
         self.assertTrue(args.needs_reply)
+        for flags in ([], ["--replaces", "7"]):
+            with self.subTest(flags=flags):
+                args = self.parse("say", *flags, "--", "lead-dev", "reviewer", "--no-wake")
+                self.assertEqual((args.to, args.message), (["lead-dev", "reviewer"], "--no-wake"))
+                self.assertFalse(args.no_wake)
+                self.assertEqual(args.replaces, [7] if flags else None)
+
+    def test_attached_option_value_double_dash_does_not_end_options(self):
+        say = self.parse("say", "lead-dev", "--file=--", "reviewer", "--needs-reply")
+        self.assertEqual((say.to, say.file, say.message), (["lead-dev", "reviewer"], "--", None))
+        self.assertTrue(say.needs_reply)
+        cancel = self.parse("cancel", "--file=--", "--", "lead-dev", "--file")
+        self.assertEqual((cancel.name, cancel.file, cancel.reason), ("lead-dev", "--", "--file"))
 
     def test_drop_and_release_do_not_split_their_lists_at_options(self):
         root = "/tmp/team root"
@@ -2031,7 +2044,7 @@ class MessagingArgumentsTests(unittest.TestCase):
         self.assertEqual((release.cmd, release.names, release.drop_queued, release.cwd),
                          ("release", ["lead-dev", "reviewer"], True, root))
 
-    def test_cancel_and_waive_reply_already_accept_options_between_their_arguments(self):
+    def test_cancel_and_waive_reply_accept_options_between_their_arguments(self):
         cancel = self.parse("cancel", "lead-dev", "--cwd", "/tmp", "stop that")
         self.assertEqual((cancel.name, cancel.reason, cancel.cwd), ("lead-dev", "stop that", "/tmp"))
         for argv in (["--for", "lead-dev", "7"], ["7", "--for", "lead-dev"]):
@@ -2040,7 +2053,8 @@ class MessagingArgumentsTests(unittest.TestCase):
 
     def test_help_and_usage_errors_name_the_subcommand(self):
         for command, invalid in (("say", ["lead-dev", "--cwd", "/tmp", "message"]),
-                                 ("drop", ["--for", "lead-dev", "invalid"]), ("release", ["--drop-queued"])):
+                                 ("drop", ["--for", "lead-dev", "invalid"]), ("release", ["--drop-queued"]),
+                                 ("cancel", ["--file"])):
             for argv, code in ((["--help"], 0), (invalid, 2)):
                 with self.subTest(command=command, argv=argv):
                     out, err = io.StringIO(), io.StringIO()

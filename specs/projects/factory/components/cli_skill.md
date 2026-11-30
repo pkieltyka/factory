@@ -79,7 +79,7 @@ Refusals exit 2 and print `nothing sent: <reason>`. A storage failure has the di
 
 The `--replaces` checks run on the log refreshed under the write lock (`Log.add`'s guard); one bad number stores nothing. After the outcome lines, `say` prints one line per recipient of each replaced message ([functional_spec.md](../functional_spec.md) §8.8); if that read fails: `message M is stored; what it replaced could not be read: <error>`. Exit codes do not change.
 
-Options can come before, between or after positional arguments in `say`, `drop` and `release`. For `say`, the final positional is the inline message. With `--file`, every positional is a recipient. Use `--` before inline text that starts with a dash.
+Options can come before, between or after positional arguments in `say`, `drop`, `release` and `cancel`. For `say`, the final positional is the inline message. With `--file`, every positional is a recipient. Use `--` before inline text that starts with a dash.
 
 `--needs-reply` asks each recipient to send a linked reply. `--reply-to N` repeats and may accompany `--needs-reply`. Under the add lock, every N must name an earlier committed say addressed to this caller, and the new message must include every original sender. A failed check stores nothing. `--no-wake` waits zero seconds for outcomes and is incompatible with the reply and replacement flags. These flags require a current serving keeper before storing. `waive-reply N [--for NAME]` is a scoped, idempotent metadata write from the requester or operator. It exits 2 on invalid IDs or authority and exits 1 on uncertain storage with an inbox lookup for each affected recipient.
 
