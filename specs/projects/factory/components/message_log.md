@@ -96,8 +96,10 @@ class Log:
         # sending; dropped from queued or sending; nothing after a final outcome. A stale or repeated attempt returns False.
         # sending is also refused (False) for a copy with replaced_by set (#243).
         # Raises ValueError (bad arguments, a partial box), LogDamage, NotStored, OSError (unreadable read-back).
-    def drop_queued(self, box: "Box", names: set[str], why: str = "stopped by down") -> int
-        # LOCK_EX, one section: dropped for every pair still queued to one of names; returns how many were written.
+    def drop_queued(self, box: "Box", names: set[str], why: str = "stopped by down", ids: set[int] | None = None,
+                    guard=None) -> list[tuple[int, str]]
+        # LOCK_EX, one section: dropped for every pair still queued to one of names (with ids, only copies of those
+        # messages); guard as in add. Returns the (id, recipient) pairs written.
     def remove_delivered_file(self, box: "Box", id: int) -> str | None
         # LOCK_EX. Unlinks the message's managed file once every recipient is delivered; a warning naming the path if it failed.
     def leftovers(self, now: float | None = None) -> tuple[list[dict], list[str]]
@@ -204,6 +206,7 @@ Sentence proposed for spec §8.6: "If the disk reports an error after an entry i
 | `say`, `up` (briefs, join news), `brief --send` | `msg` + `ok` | One message per `say`. Briefs are one message per member, since each member's text differs |
 | keeper | `msg` + `ok` for notes; every `out` except the next row | [keeper.md](keeper.md) |
 | `down` | `out` `dropped` for every pair that is `queued` to a member it stops | One `LOCK_EX` section: full read, build a `Box`, append. A pair that is `sending` is left to the keeper |
+| `drop` | `out` `dropped` (why `dropped by @<caller>`) for the named messages' copies that are `queued` | One `LOCK_EX` section, the sender-or-operator check repeated on the refreshed box (#243) |
 
 ### Derived facts
 
@@ -245,7 +248,7 @@ Outcome: delivered
     status: done …
 ```
 
-The word after the time is that recipient's current outcome (`queued (blocked)` with its reason). With no match: `no messages for @NAME`.
+The `Outcome:` line is that recipient's current outcome (`queued (blocked)` with its reason; `dropped (<why>)`). A waiting copy that a later message replaces reads `replaced by message M, not delivered` until the keeper drops it, and a message that replaces one sent to this recipient adds `; replaces N` (#243). With no match: `no messages for @NAME`.
 
 ## Dependencies
 

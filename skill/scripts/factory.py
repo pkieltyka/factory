@@ -1391,19 +1391,26 @@ class Log:
             rec = self._check_out(box, message["id"], recipient, "dropped", {"why": reason})
             return self._out_locked(box, rec)
 
-    def drop_queued(self, box, names, why="stopped by down"):
-        """down's batch: drop every pair still queued to one of names, in one locked section; the count written."""
+    def drop_queued(self, box, names, why="stopped by down", ids=None, guard=None):
+        """Drop every pair still queued to one of names, in one locked section (down's batch; with ids, only copies
+        of those messages, as drop does). guard: as in add. -> the (id, recipient) pairs dropped."""
         names = set(names)
         if not (isinstance(why, str) and why.strip()):
             raise ValueError("dropped needs a reason")
         with self.locked(exclusive=True):
             self._refresh(box)
-            written = 0
+            if guard is not None:
+                problem = guard[1](box)
+                if problem:
+                    raise ValueError(problem)
+            dropped = []
             for msg, to in box.pending():
-                if to in names and box.outcome(msg["id"], to)["o"] == "queued":
+                if (to in names and (ids is None or msg["id"] in ids)
+                        and box.outcome(msg["id"], to)["o"] == "queued"):
                     rec = self._check_out(box, msg["id"], to, "dropped", {"why": why})
-                    written += self._out_locked(box, rec)
-            return written
+                    if self._out_locked(box, rec):
+                        dropped.append((msg["id"], to))
+            return dropped
 
     # ---------------------------------------------------------------- message files (§8.7)
 
@@ -3156,20 +3163,113 @@ def outcome_lines(outcomes, operator, sender):
     return lines, int(bool(missing))
 
 
+def _target_problem(box, n, caller, operator, verb):
+    """Why caller may not have message n replaced or dropped (qa1_b_replace_cancel.md §§3.4, 4), or None."""
+    old = box.msgs.get(n)
+    if old is None:
+        return f"message {n} does not exist"
+    if old.get("kind") != "say":
+        what = "a brief" if old.get("kind") == "brief" else "a Factory note"
+        return f"message {n} is {what}; only a message sent with say can be {verb}"
+    if caller not in (old["from"], operator):
+        action = {"replaced": "replace", "dropped": "drop"}[verb]
+        return f"message {n} was sent by @{old['from']}; only @{old['from']} or @{operator} can {action} it"
+    return None
+
+
 def replace_problem(box, numbers, sender, operator, recipients):
-    """Why sender may not replace these messages for these recipients (qa1_b_replace_cancel.md §3.4), or None."""
+    """Why sender may not replace these messages for these recipients (§3.4), or None."""
     for n in numbers:
-        old = box.msgs.get(n)
-        if old is None:
-            return f"message {n} does not exist"
-        if old.get("kind") != "say":
-            what = "a brief" if old.get("kind") == "brief" else "a Factory note"
-            return f"message {n} is {what}; only a message sent with say can be replaced"
-        if sender not in (old["from"], operator):
-            return f"message {n} was sent by @{old['from']}; only @{old['from']} or @{operator} can replace it"
-        if not set(old["to"]) & set(recipients):
+        problem = _target_problem(box, n, sender, operator, "replaced")
+        if problem:
+            return problem
+        if not set(box.msgs[n]["to"]) & set(recipients):
             return f"message {n} did not go to {', '.join('@' + r for r in recipients)}"
     return None
+
+
+def drop_problem(box, numbers, caller, operator, target=None):
+    """Why caller may not drop these messages (for target, when given) (§4), or None."""
+    for n in numbers:
+        problem = _target_problem(box, n, caller, operator, "dropped")
+        if problem:
+            return problem
+        if target is not None and target not in box.msgs[n]["to"]:
+            return f"message {n} did not go to @{target}"
+    return None
+
+
+def drop_lines(box, numbers, dropped, target=None):
+    """drop's report, one line per named copy, from the refreshed box; and whether every one is now dropped."""
+    lines, done = [], True
+    for n in numbers:
+        for r in [target] if target else box.msgs[n]["to"]:
+            o = box.outcome(n, r)
+            if (n, r) in dropped:
+                state = "dropped"
+            elif o["o"] == "dropped":
+                state = f"already dropped ({o.get('why')})"
+            elif o["o"] == "delivered":
+                state = "already delivered"
+            elif o["o"] == "sending":
+                state = "being delivered: not stopped"
+            elif o["o"] == "unconfirmed":
+                state = "delivery unconfirmed"
+            else:
+                state = f"not dropped ({outcome_word(o)})"
+            done = done and o["o"] == "dropped"
+            lines.append(f"message {n} for @{r}: {state}")
+    return lines, done
+
+
+def cmd_drop(args):
+    """Drop the copies of chosen messages that are still waiting; nothing else changes (#244, §4)."""
+    def refuse(reason):
+        print(f"nothing dropped: {reason}", file=sys.stderr)
+        sys.exit(2)
+
+    if not os.environ.get("HC_TERMINAL_ID"):
+        refuse("run up first")
+    hc = Hc()
+    try:
+        cfg, state, me = resolve_team(args, hc)
+    except Problem as error:
+        refuse(f"{error.what}; {error.fix}")
+    except (HcDown, HcError) as error:
+        refuse(str(error))
+    except SystemExit:
+        refuse("run up first")
+    labels = me["labels"] if me else {}
+    caller = labels.get("factory.member")
+    if (not labels.get("factory.team") or not labels.get("factory.dir")
+            or labels.get("factory.kind") not in ("member", "operator") or not isinstance(caller, str) or not caller):
+        refuse("run drop from the operator's pane or the sender's")
+    operator, numbers = cfg.operator["name"], list(dict.fromkeys(args.ids))
+    target = args.for_name.lstrip("@") if args.for_name else None
+    log = open_log(state)
+    try:
+        box = log.read_box()[1]
+    except (LogDamage, OSError) as error:
+        refuse(str(error))
+
+    def check(fresh):
+        return drop_problem(fresh, numbers, caller, operator, target)
+
+    problem = check(box)
+    if problem:
+        refuse(problem)
+    names = [target] if target else sorted({r for n in numbers for r in box.msgs[n]["to"]})
+    try:
+        dropped = log.drop_queued(box, names, why=f"dropped by @{caller}", ids=set(numbers), guard=(box, check))
+    except (LogDamage, ValueError) as error:            # ValueError: judged again on the log under the lock
+        refuse(str(error))
+    except (NotStored, OSError) as error:
+        print(f"the drop may be incomplete: {error}. Check {factory_command('inbox', '--for', target or caller)}"
+              " before dropping again.", file=sys.stderr)
+        sys.exit(1)
+    lines, done = drop_lines(box, numbers, set(dropped), target)
+    print("\n".join(lines))
+    sys.exit(0 if done else 1)
 
 
 def replaced_lines(box, ident, numbers, recipients):
@@ -4753,9 +4853,8 @@ def _down(cfg, hc, team, state, names):
     if stopped:
         try:
             box = log.read_box()[1]
-            queued = {n: sum(1 for msg, to in box.pending(n) if box.outcome(msg["id"], to)["o"] == "queued")
-                      for n in stopped}
-            log.drop_queued(box, list(stopped), why="stopped by down")
+            dropped = log.drop_queued(box, list(stopped), why="stopped by down")
+            queued = {n: sum(1 for _, to in dropped if to == n) for n in stopped}
         except (LogDamage, OSError, NotStored) as error:
             print(f"queued messages to the stopped members were not dropped ({error}); their records are kept."
                   f" Run {factory_command('down', *stopped)} again.")
@@ -5083,6 +5182,11 @@ def main(argv=None):
     sy.add_argument("--replaces", type=int, action="append", metavar="N",
                     help="this message replaces message N (repeatable): a copy still waiting is never delivered")
 
+    dr = sub.add_parser("drop", help="drop the copies of messages that are still waiting (sender or operator)")
+    dr.add_argument("ids", nargs="+", type=int, metavar="N", help="message IDs")
+    dr.add_argument("--for", dest="for_name", help="only this recipient's copy")
+    common(dr)
+
     keeper = sub.add_parser("keeper", help="run the team's delivery process")
     keeper.add_argument("--state", required=True)
 
@@ -5090,7 +5194,7 @@ def main(argv=None):
     if args.cmd == "say":
         args.message = args.to.pop() if args.file is None and len(args.to) > 1 else None
     {"init": cmd_init, "harnesses": cmd_harnesses, "check": cmd_check, "up": cmd_up, "down": cmd_down,
-     "status": cmd_status, "inbox": cmd_inbox, "brief": cmd_brief, "say": cmd_say,
+     "status": cmd_status, "inbox": cmd_inbox, "brief": cmd_brief, "say": cmd_say, "drop": cmd_drop,
      "keeper": cmd_keeper}[args.cmd](args)
 
 
