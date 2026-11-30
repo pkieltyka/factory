@@ -4712,6 +4712,7 @@ class KeeperTests(TeamCase):
         self.assertEqual(self.outcome(first)["o"], "queued")
         self.assertFalse(self.keeper.inflight)
         self.keeper.box = self.log.read_box()[1]  # rebuild the delivery view from durable records
+        deliveries_before = self.keeper.box.deliveries
         wake = self.log.add("operator", ["lead-dev"], "ordinary waking task")[0]
         self.deliver()
         wire, = self.inputs(term, agent_log)
@@ -4724,6 +4725,7 @@ class KeeperTests(TeamCase):
                              ("delivered", term, self.outcome(wake)["turn"]))
         rows = {m['id']: o for m, o in factory.inbox_rows(self.log, "lead-dev")}
         self.assertEqual(factory.inbox_outcome(rows[first]), "delivered (update listed; full text in inbox)")
+        self.assertEqual(self.log.read_box()[1].deliveries, deliveries_before + 1)
         self.deliver()
         self.assertEqual(self.inputs(term, agent_log), [wire])
 
@@ -4761,6 +4763,26 @@ class KeeperTests(TeamCase):
         wire, = self.inputs(term, agent_log)
         self.assertIn(f"#{update} from pm", wire)
         self.assertEqual([self.outcome(ident)["o"] for ident in (update, wake)], ["delivered", "delivered"])
+
+    @fake_only
+    def test_mixed_send_with_a_lost_result_becomes_unconfirmed_once(self):
+        term, agent_log = self.member()
+        update = self.add("lead-dev", "indexed update", no_wake=True)
+        wake = self.add("lead-dev", "waking message")
+        original = self.keeper.hc.send
+
+        def send_then_lose_reply(*args, **kwargs):
+            original(*args, **kwargs)
+            raise factory.HcDown(True, "send result lost")
+
+        with patch.object(self.keeper.hc, "send", side_effect=send_then_lose_reply):
+            self.deliver()
+        self.assertEqual([self.outcome(ident)["o"] for ident in (update, wake)], ["unconfirmed", "unconfirmed"])
+        self.add("lead-dev", "another ordinary wake")
+        self.deliver()
+        first, second = self.inputs(term, agent_log)
+        self.assertIn(f"#{update} from pm", first)
+        self.assertNotIn(f"#{update} from pm", second)
 
     def test_queued_jobs_keep_their_own_recipient_and_text(self):
         lead, lead_log = self.member()
