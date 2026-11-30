@@ -4738,14 +4738,14 @@ OWNER_TRUST_PROMPT = "ask the owner to answer the trust prompt"
 
 
 def await_ready(hc, started, timeout=LAUNCH_TIMEOUT, clock=time, ready=("idle",)):
-    """started: {member: (its terminal record, its harness's dialogs)}. Polls every member every 0.5 s until each
+    """started: {member: (its terminal record, its harness table)}. Polls every member every 0.5 s until each
     is settled or the deadline passes. -> {member: None when ready, else the reason it is not}. A launch waits for
     idle; brief --send also takes done, the state a real harness rests in after any turn."""
     deadline = clock.monotonic() + timeout
     outcome, answered, shown, words = {}, {name: set() for name in started}, {}, {}
     seen = {}                                        # the dialog each member showed at its last poll
     while True:
-        for name, (record, dialogs) in started.items():
+        for name, (record, profile) in started.items():
             if name in outcome:
                 continue
             address = record["address"]
@@ -4763,14 +4763,17 @@ def await_ready(hc, started, timeout=LAUNCH_TIMEOUT, clock=time, ready=("idle",)
                     seen.pop(name, None)             # two observations of a dialog must be consecutive
                     continue
                 screen = "".join(hc.read(address).split())
+                dialogs = profile.get("dialogs", [])
                 matching = [(text, keys) for text, keys in dialogs if "".join(text.split()) in screen]
                 asked = next((d for d in matching if d[0] not in answered[name]), matching[0] if matching else None)
                 shown[name] = asked and asked[0]
                 if asked:
                     text, keys = asked
                     if not keys:
+                        followup = profile.get("after_trust")
+                        command = f"{followup} Then run" if followup else "run"
                         outcome[name] = (f"{OWNER_TRUST_PROMPT} in {address}. Do not press keys"
-                                         " there. After the owner answers, run"
+                                         f" there. After the owner answers, {command}"
                                          f" {factory_command('brief', '--send', name)}")
                     elif text not in answered[name] and seen.get(name) == text:
                         hc.keys(address, keys)       # on its second poll: a harness that just drew it may not read yet
@@ -5748,7 +5751,7 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
     _place_team(cfg, state, hc, team, me, keeper, replacements)
 
     def ready_group(names_now):
-        group = {n: (starts[n][2], TABLE[starts[n][0]["harness"]].get("dialogs", [])) for n in names_now}
+        group = {n: (starts[n][2], TABLE[starts[n][0]["harness"]]) for n in names_now}
         return await_ready(hc, group, timeout=args.timeout) if group else {}
 
     launch_end = time.monotonic() + args.timeout
@@ -6233,7 +6236,7 @@ def _brief_send_locked(cfg, state, hc, me, names):
                 continue
             # done as well as idle: a replacement that already answered its unconfirmed brief rests in done
             # (Claude Code member case 8 at 97afeec), and a dialog on screen still stops it, as at launch
-            why = await_ready(hc, {name: (record, TABLE[m["harness"]].get("dialogs", []))}, timeout=5,
+            why = await_ready(hc, {name: (record, TABLE[m["harness"]])}, timeout=5,
                               ready=("idle", "done"))[name]
             if why:
                 print(f"@{name} is not ready: {why}")

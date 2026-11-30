@@ -3671,15 +3671,23 @@ class TeamCommandTests(TeamCase):
         self.assertEqual(waited.call_args.args[3], waited.call_args.args[4])
         self.assertLessEqual(waited.call_args.args[3], time.monotonic())
 
-    def test_a_trust_dialog_without_keys_is_left_to_the_owner(self):
+    def test_agy_trust_recovery_checks_settings_before_briefing(self):
         self.assertEqual(factory.TABLE["agy"]["dialogs"], [["Do you trust the contents of this project?", []]])
         self.env.write_brief(formation({"pm": {"harness": "agy"}}))
         self.fake.on_run("pm", status="idle", screen="Do you trust the contents of this project?")
         code, out, err = self.cmd(self.operator, "up")
-        self.assertEqual(code, 3)
+        self.assertEqual(code, 3, out + err)
         term = self.member_terms()["pm"]
-        self.assertIn(f"ask the owner to answer the trust prompt in {term}. Do not press keys there. "
-                      "After the owner answers, run " + CMD("brief", "--send", "pm"), err)
+        code, retry, retry_err = self.cmd(self.operator, "brief", "--send", "pm")
+        self.assertEqual(code, 1, retry + retry_err)
+        brief = CMD("brief", "--send", "pm")
+        handoff = (f"ask the owner to answer the trust prompt in {term}. Do not press keys there. "
+                   "After the owner answers, compare agy's trustedWorkspaces with the backup and restore missing "
+                   "entries, keeping the new entry. See [the Launch guide]"
+                   "(https://github.com/pkieltyka/factory/blob/master/docs/getting-started.md#launch). Then run ")
+        for output in (err, retry):
+            self.assertIn(handoff + brief, output)
+            self.assertEqual(output.count(brief), 1)
         self.assertFalse(self.fake.calls("terminal.keys"))
         self.assertFalse([m for m in self.log.read_box()[1].msgs.values() if m["kind"] == "brief"])
 
@@ -3698,6 +3706,8 @@ class TeamCommandTests(TeamCase):
         code, out, _ = self.cmd(self.operator, "brief", "--send", "lead-dev")
         self.assertEqual(code, 1, out)
         self.assertIn(handoff, out)
+        self.assertNotIn("trustedWorkspaces", err + out)
+        self.assertNotIn("getting-started.md#launch", err + out)
         self.assertFalse(self.fake.calls("terminal.keys"))
         self.assertFalse(self.log.read_box()[1].msgs)
 
@@ -4055,14 +4065,14 @@ class TeamCommandTests(TeamCase):
         clock.sleep = lambda s: setattr(clock, "t", clock.t + s)
         hc = types.SimpleNamespace(get=lambda a: {"state": "live", "status": {"state": "done"}},
                                    read=lambda a: "", keys=lambda a, k: None)
-        self.assertEqual(factory.await_ready(hc, {"x": (record, [])}, timeout=1, clock=clock),
+        self.assertEqual(factory.await_ready(hc, {"x": (record, {})}, timeout=1, clock=clock),
                          {"x": "not ready after 1 s (done)"})
-        self.assertEqual(factory.await_ready(hc, {"x": (record, [])}, timeout=1, clock=clock, ready=("idle", "done")),
+        self.assertEqual(factory.await_ready(hc, {"x": (record, {})}, timeout=1, clock=clock, ready=("idle", "done")),
                          {"x": None})
         hc.read = lambda a: "Do you trust the contents of this project?"
-        dialog = [["Do you trust the contents of this project?", []]]
+        profile = {"dialogs": [["Do you trust the contents of this project?", []]]}
         self.assertIn(f"ask the owner to answer the trust prompt in {term}",
-                      factory.await_ready(hc, {"x": (record, dialog)}, timeout=1, clock=clock,
+                      factory.await_ready(hc, {"x": (record, profile)}, timeout=1, clock=clock,
                                           ready=("idle", "done"))["x"])
 
     def test_brief_send_closes_by_whether_the_terminal_was_briefed(self):
@@ -9315,7 +9325,7 @@ class ReadyTests(unittest.TestCase):
 
     def ready(self, scripts, dialogs=(), timeout=5, on_keys=None):
         hc = ScriptedHc(scripts, on_keys)
-        started = {a: ({"address": a}, dialogs.get(a, []) if isinstance(dialogs, dict) else list(dialogs))
+        started = {a: ({"address": a}, {"dialogs": dialogs.get(a, []) if isinstance(dialogs, dict) else list(dialogs)})
                    for a in scripts}
         return factory.await_ready(hc, started, timeout=timeout, clock=FakeClock()), hc
 
@@ -9346,7 +9356,7 @@ class ReadyTests(unittest.TestCase):
         hc = ScriptedHc({"a": [("live", "idle", "")]})
         hc.get = lambda address: {"address": address, "state": "finished", "exit_code": None, "signal": 9,
                                   "status": None}
-        out = factory.await_ready(hc, {"a": ({"address": "a"}, [])}, timeout=5, clock=FakeClock())
+        out = factory.await_ready(hc, {"a": ({"address": "a"}, {})}, timeout=5, clock=FakeClock())
         self.assertEqual(out, {"a": "was stopped by signal 9"})
 
     def test_a_dialog_is_answered_on_its_second_poll_not_as_it_is_drawn(self):
@@ -9381,7 +9391,7 @@ class ReadyTests(unittest.TestCase):
         clock = FakeClock()
         hc = ScriptedHc({"a": [("live", "working", "")] * 6 + [("live", "idle", "")],
                          "b": [("live", "working", "")] * 8 + [("live", "idle", "")]})
-        out = factory.await_ready(hc, {"a": ({"address": "a"}, []), "b": ({"address": "b"}, [])}, timeout=60,
+        out = factory.await_ready(hc, {"a": ({"address": "a"}, {}), "b": ({"address": "b"}, {})}, timeout=60,
                                   clock=clock)
         self.assertEqual(out, {"a": None, "b": None})
         self.assertEqual(clock.now, 4.0)
