@@ -5697,6 +5697,33 @@ class CancelTests(TeamCase):
     def notices(self):
         return [m for m in self.log.read()[0] if m["t"] == "msg" and m.get("meta") == {"what": "cancel"}]
 
+    def test_cancel_and_down_cancel_list_the_scoped_reply_waiver(self):
+        first = self.log.add("operator", ["lead-dev"], "question during first task", needs_reply=True)[0]
+        self.deliver()
+        self.assertEqual(self.outcome(first)["o"], "delivered")
+        code, out, err = self.cmd(self.operator, "cancel", "lead-dev")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"Reply no longer requested from lead-dev for #{first}.", out)
+        self.assertEqual(self.cmd(self.operator, "release", "lead-dev")[0], 0)
+        second = self.log.add("operator", ["lead-dev"], "question on the next task", needs_reply=True)[0]
+        self.deliver()
+        waiting = self.log.add("operator", ["lead-dev"], "unclaimed question", needs_reply=True)[0]
+        code, out, err = self.cmd(self.operator, "down", "lead-dev", "--cancel")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"Reply no longer requested from lead-dev for #{second}.", out)
+        self.assertNotIn(f"Reply no longer requested from lead-dev for #{waiting}", out)
+        self.assertEqual(factory.read_team(self.state_dir)["reply_waived"], {"lead-dev": [first, second]})
+        self.assertEqual(self.outcome(waiting)["o"], "queued")
+
+    def test_release_with_only_a_deferred_update_does_not_promise_a_send(self):
+        factory.set_held(self.state_dir, ["lead-dev"], True)
+        update = self.log.add("operator", ["lead-dev"], "routine update", no_wake=True)[0]
+        code, out, err = self.cmd(self.operator, "release", "lead-dev")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"Deferred updates (#{update}) can be listed with the next ordinary send.", out)
+        self.deliver()
+        self.assertEqual(self.outcome(update)["o"], "queued")
+
     def test_cancel_working_member_ends_turn_holds_and_notifies(self):
         self.fake.set_status(self.term, "working", app="claude-code")
         turn = self.hc.get(self.term)["turn"]

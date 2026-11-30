@@ -1862,7 +1862,8 @@ def mark_stopped(state, terms, box):
 def set_held(state, names, on, guard=None, *, closed=None):
     """Hold members after a cancel, or release them (#244): team.json's held maps each name to when its hold began; a
     name already held keeps its time. guard: (box, check), as in Log.add: under the same lock box is refreshed and a
-    problem from check(box) leaves team.json unchanged and raises ValueError. -> the new mapping."""
+    problem from check(box) leaves team.json unchanged and raises ValueError. Report newly waived
+    (request ID, recipient) pairs in closed if supplied. Return the new held mapping."""
     log = open_log(state)
     names = tuple(names)
     with log.locked(exclusive=True) as directory:
@@ -1905,6 +1906,17 @@ def set_held(state, names, on, guard=None, *, closed=None):
         if closed is not None:
             closed.extend(waived_here)
         return held
+
+
+def hold_for_cancel(state, names, guard=None):
+    closed = []
+    try:
+        set_held(state, names, True, guard=guard, closed=closed)
+    except (LogDamage, OSError) as error:
+        raise Problem(f"the hold and reply waivers could not be confirmed ({error})",
+                      f"check {factory_command('status')} before repeating") from error
+    for ident, name in closed:
+        print(f"Reply no longer requested from {name} for #{ident}.")
 
 
 def passes_hold(msg):
@@ -4988,7 +5000,7 @@ def _cancel(cfg, hc, team, state, name, args):
 
     try:
         require_current_keeper(cfg, state, hc, view)
-        set_held(state, [name], True, guard=(log.read_box()[1], capture))
+        hold_for_cancel(state, [name], guard=(log.read_box()[1], capture))
     except (Problem, LogDamage, OSError) as error:
         stop_with(f"{error.what}; {error.fix}" if isinstance(error, Problem) else str(error))
     term = record["address"]
@@ -5109,6 +5121,11 @@ def _release(cfg, hc, team, state, names, drop):
         with contextlib.suppress(Problem, HcDown, HcError, OSError, LogDamage):
             ensure_keeper(cfg, state, hc, view)
         waiting = held_waiting(box, name)
+        deferred = [ident for ident in waiting if box.msgs[ident].get("no_wake")]
+        if deferred:
+            print(f"released @{name}: {len(waiting) - len(deferred)} ordinary messages waiting."
+                  f" Deferred updates ({_ids(deferred)}) can be listed with the next ordinary send.")
+            continue
         print(f"released @{name}: {len(waiting)} messages will be delivered in order ({_ids(waiting)})" if waiting
               else f"released @{name}: nothing was waiting")
     return code
@@ -5617,7 +5634,7 @@ def cmd_down(args):
             view = _operator_pane(hc, team, "down")
             try:
                 require_current_keeper(cfg, state, hc, view)
-                set_held(state, names, True)
+                hold_for_cancel(state, names)
             except Problem as error:
                 stop_with(f"{error.what}; {error.fix}")
         code = _down(cfg, hc, team, state, names)
