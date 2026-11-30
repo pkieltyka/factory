@@ -660,8 +660,9 @@ def _record_problem(rec):
         if "meta" in rec and not isinstance(rec["meta"], dict):
             return "expected meta to be an object"
         numbers = rec.get("replaces")
-        if "replaces" in rec and not (isinstance(numbers, list) and numbers and len(set(numbers)) == len(numbers)
-                                      and all(type(n) is int and n > 0 for n in numbers)):
+        if "replaces" in rec and not (isinstance(numbers, list) and numbers   # types before hashing
+                                      and all(type(n) is int and n > 0 for n in numbers)
+                                      and len(set(numbers)) == len(numbers)):
             return "expected replaces to be distinct positive message ids"
     elif kind == "out":
         o, why = rec.get("o"), rec.get("why")
@@ -1256,7 +1257,8 @@ class Log:
         if meta is not None:
             rec["meta"] = meta
         if replaces is not None:
-            rec["replaces"] = list(dict.fromkeys(replaces)) if isinstance(replaces, (list, tuple)) else replaces
+            ints = isinstance(replaces, (list, tuple)) and all(type(n) is int for n in replaces)
+            rec["replaces"] = list(dict.fromkeys(replaces)) if ints else replaces   # else refused just below
         problem = _record_problem(rec)
         if problem:
             raise ValueError(problem)
@@ -3245,7 +3247,9 @@ def cmd_drop(args):
             or labels.get("factory.kind") not in ("member", "operator") or not isinstance(caller, str) or not caller):
         refuse("run drop from the operator's pane or the sender's")
     operator, numbers = cfg.operator["name"], list(dict.fromkeys(args.ids))
-    target = args.for_name.lstrip("@") if args.for_name else None
+    target = None if args.for_name is None else args.for_name.lstrip("@")
+    if target == "":
+        refuse("give a recipient name with --for")
     log = open_log(state)
     try:
         box = log.read_box()[1]
@@ -3974,10 +3978,10 @@ def write_private(dir_fd, name, text):
 
 
 def claude_settings(level, message_dir):
-    """Claude Code's launch settings for a v2 member (§7): say and inbox run outside a sandbox the owner turned
+    """Claude Code's launch settings for a v2 member (§7): say, inbox and drop run outside a sandbox the owner turned
     on, and at full the hc socket is reachable inside it. The last key skips the first bypassPermissions warning."""
     script = ["python3", str(SCRIPT)]
-    commands = [shlex.join([*script, "say"]) + " *", shlex.join([*script, "inbox"]) + " *"]
+    commands = [shlex.join([*script, command]) + " *" for command in ("say", "inbox", "drop")]
     sandbox = {"excludedCommands": commands, "filesystem": {"allowWrite": [str(message_dir)]}}
     if level == "full":
         sock = os.environ.get("HC_TERMINAL_SOCKET")

@@ -2252,6 +2252,15 @@ class ReplaceTests(TeamCase):
         code, out, err = self.drop(str(by_pm))                     # the operator may drop any say
         self.assertEqual(code, 0, err)
 
+    def test_drop_refuses_an_empty_for(self):
+        self.member(app="codex", status="working")
+        self.member("reviewer", app="codex", status="working")
+        both = self.ident(self.send("lead-dev", "reviewer", "for both")[1])
+        before = self.log.path.read_bytes()
+        code, out, err = self.drop(str(both), "--for", "")
+        self.assertEqual((code, out, err.strip()), (2, "", "nothing dropped: give a recipient name with --for"))
+        self.assertEqual(self.log.path.read_bytes(), before)
+
     def test_drop_judged_on_the_log_under_the_lock(self):
         self.member(app="codex", status="working")
         old = self.ident(self.send("lead-dev", "first")[1])
@@ -6536,14 +6545,17 @@ class LogOutcomeTests(unittest.TestCase):
 
     def test_replaces_shape_rejected(self):
         self.log.add("pm", ["operator"], "x")
-        for bad in ([], [0], [-1], ["1"], [1.0], [True], "1", {"1": 1}):
+        for bad in ([], [0], [-1], ["1"], [1.0], [True], "1", {"1": 1}, [{}], [[1]], [1, {}]):
             with self.subTest(replaces=bad), self.assertRaises(ValueError):
                 self.log.add("pm", ["operator"], "y", replaces=bad)
-        self.raw({"t": "msg", "id": 2, "from": "pm", "to": ["operator"], "kind": "say", "text": "z",
-                  "replaces": [1, 1]})
-        with self.assertRaises(factory.LogDamage) as raised:
-            self.log.read()
-        self.assertIn("replaces", raised.exception.reason)
+        for ident, bad in ((2, [1, 1]), (3, [{}])):                # duplicates; an unhashable item
+            self.setUp()
+            self.log.add("pm", ["operator"], "x")
+            self.raw({"t": "msg", "id": 2, "from": "pm", "to": ["operator"], "kind": "say", "text": "z",
+                      "replaces": bad})
+            with self.subTest(replaces=bad), self.assertRaises(factory.LogDamage) as raised:
+                self.log.read_box()
+            self.assertIn("replaces", raised.exception.reason)
 
     def test_repeated_number_stored_once(self):
         self.log.add("pm", ["operator"], "x")
@@ -7555,6 +7567,10 @@ class StartMemberTests(unittest.TestCase):
         values = json.loads(settings.read_text())
         say = shlex.join(["python3", str(factory.SCRIPT), "say"]) + " *"
         self.assertIn(say, values["sandbox"]["excludedCommands"])
+        drop = shlex.join(["python3", str(factory.SCRIPT), "drop"]) + " *"      # a member drops its own (#243)
+        self.assertEqual(values["sandbox"]["excludedCommands"],
+                         [shlex.join(["python3", str(factory.SCRIPT), c]) + " *" for c in ("say", "inbox", "drop")])
+        self.assertIn(f"Bash({drop})", values["permissions"]["allow"])
         self.assertIn(f"Bash({say})", values["permissions"]["allow"])
         self.assertEqual(values["permissions"]["additionalDirectories"], [str(self.state / "messages" / name)])
 
