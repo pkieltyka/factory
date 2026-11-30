@@ -3036,7 +3036,9 @@ def name_operator_tab(doc, terminal, name, team_tab, previous):
         old = tabs.get(previous.get("id")) if isinstance(previous.get("id"), str) else None
         old_name = previous.get("name")
         if old is not None and old_name and old.get("name") == old_name and old["id"] != team_tab:
-            if old is target:
+            if location is None or location[1] == old["id"]:
+                if target is None:
+                    return previous, False
                 changed = old_name != name
                 old["name"] = name
                 return {"id": old["id"], "name": name}, changed

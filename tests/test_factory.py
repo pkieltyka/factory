@@ -2551,6 +2551,22 @@ class TeamCommandTests(TeamCase):
                 self.assertEqual(code, 0, out + err)
                 self.assertEqual(self.hc.doc_get()[0]["spaces"][0]["tabs"][0], tab)
 
+    def test_up_keeps_the_operator_title_after_another_pane_joins_its_tab(self):
+        tab = {**LayoutTests.tab("owner", LayoutTests.pane(self.operator)), "name": ""}
+        self.hc.doc_set({"spaces": [LayoutTests.space("qa", tab)]}, 0)
+        self.hc.label(self.operator, {"herdr.space": "qa", "herdr.tab": "owner"})
+        self.assertEqual(self.cmd(self.operator, "up", "lead-dev")[0], 0)
+        doc, version = self.hc.doc_get()
+        named = doc["spaces"][0]["tabs"][0]
+        self.assertEqual(named["name"], "operator")
+        named["root"]["children"].append(LayoutTests.pane("other"))
+        version = self.hc.doc_set(doc, version)
+
+        self.assertEqual(self.cmd(self.operator, "up", "lead-dev")[0], 0)
+        self.assertEqual(self.hc.doc_get(), (doc, version))
+        self.assertEqual(factory.read_team(self.state_dir)["layout"]["operator_tab"],
+                         {"id": "owner", "name": "operator"})
+
     def test_up_recovers_existing_ids_without_a_write_and_keeps_newly_proposed_ids_out(self):
         self.assertEqual(self.cmd(self.operator, "up", "lead-dev")[0], 0)
         layout = factory.read_team(self.state_dir)["layout"]
