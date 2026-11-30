@@ -6563,7 +6563,7 @@ def main(argv=None):
     qual = sub.add_parser("qualify", help="the live qualification of phase_8.md: a harness, or cross")
     qual.add_argument("target", help=f"one of {', '.join(QUALIFY_HARNESSES)}, or cross")
     qual.add_argument("--role", choices=["operator", "member"])
-    qual.add_argument("--case", type=int, action="append", dest="cases", help="1 to 14; repeat for several")
+    qual.add_argument("--case", type=int, action="append", dest="cases", help="1 to 16; repeat for several")
     qual.add_argument("--json", help="checkpoint the evidence to this file after each case")
     qual.add_argument("--fixture", action="store_true", help="fake agents only: never a qualification")
     rep = sub.add_parser("report", help="write docs/qualification/<harness>.md from qualify --json evidence")

@@ -38,10 +38,11 @@ def find_team(args) -> tuple[Config, pathlib.Path | None, dict | None]
 | `up` | `[names…] [--fresh] [--timeout S]` | yes | operator pane | 0; 2 refused, preflight failed or the team lock is held (nothing changed); 3 a member not started, not ready or not briefed |
 | `down` | `[names…] [--cancel]` | yes | operator | 0; 1 a member could not be stopped or a removed member is still running after shutdown; 2 refused or the team lock is held |
 | `status` | | yes | anyone | 0; 2 `hc` unreachable |
-| `say` | `NAME [NAME…] (--file PATH | TEXT) [--replaces N]…` | yes | operator or member | 0; 1; 2 (below) |
+| `say` | `NAME [NAME…] (--file PATH | TEXT) [--replaces N]… [--needs-reply] [--reply-to N]… [--no-wake]` | yes | operator or member | 0; 1; 2 (below) |
 | `cancel` | `NAME [TEXT | --file PATH]` | yes | operator pane | 0 the turn ended or the member was not working, and the notice is delivered or waiting; 1 otherwise; 2 refused (nothing held) |
 | `release` | `NAME… [--drop-queued]` | yes | operator pane | 0; 1 a drop failed or a stopped member stays held; 2 refused |
 | `drop` | `N [N…] [--for NAME]` | yes | the message's sender or the operator | 0 every named copy is now dropped; 1 otherwise or the drop may be incomplete; 2 refused |
+| `waive-reply` | `N [--for NAME]` | yes | the requester or the operator | 0 waived, 1 uncertain write, 2 refused |
 | `keeper` | `--state DIR` | yes | Factory | 0 |
 
 Removed: `wait`, `prompt`, `continue`, `up --restart`, `up --no-brief`, `wait --seen`. `--timeout` is now seconds (default `LAUNCH_TIMEOUT`).
