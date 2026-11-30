@@ -4154,10 +4154,17 @@ class QuietTests(TeamCase):
         self.assertTrue(text.startswith("team quiet for 2m: nobody is working and nothing is waiting"))
         self.assertIn("lead-dev idle", text)
         self.assertIn("Last received #1 from operator.", text)
-        self.assertTrue(text.endswith("may owe a reply."))
+        self.assertNotIn("may owe a reply", text)                      # a startup brief is outside reply tracking
         self.assertEqual(self.outcome(notes[0]["id"], "operator")["o"], "delivered")
         self.run_for(15 * 60, step=30)                                    # no loop while nothing happens
         self.assertEqual(len(self.quiet_notes()), 1)
+
+    def test_unflagged_ordinary_say_keeps_a_tentative_hint(self):
+        self.log.add("operator", ["lead-dev"], "an ordinary question")
+        self.run_for(160)
+        text = self.quiet_notes()[-1]["text"]
+        self.assertIn("may owe a reply.", text)
+        self.assertNotIn("has not sent a linked reply", text)
 
     def test_stall_operator_ended_early_or_mutual_wait(self):
         self.run_for(130)

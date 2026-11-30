@@ -78,6 +78,8 @@ The `--replaces` checks run on the log refreshed under the write lock (`Log.add`
 
 When `--file` is present, every positional argument is a recipient. Inline text passed beside it is validated as a name.
 
+`--needs-reply` asks each recipient to send a linked reply. `--reply-to N` repeats and may accompany `--needs-reply`. Under the add lock, every N must name an earlier committed say addressed to this caller, and the new message must include every original sender. A failed check stores nothing. `--no-wake` waits zero seconds for outcomes and is incompatible with the reply and replacement flags. These flags require a current serving keeper before storing. `waive-reply N [--for NAME]` is a scoped, idempotent metadata write from the requester or operator. It exits 2 on invalid IDs or authority and exits 1 on uncertain storage with an inbox lookup for each affected recipient.
+
 `NotStored` exits 2 and prints `not stored: <detail>. Nothing will be delivered. Check the disk, then send again.` With `partial` it prints `not stored, and the log may now need repair: <detail>. Do not resend; tell the operator.` An unknown storage outcome prints `not confirmed stored: <detail>. Do not resend; check factory.py inbox.` and exits 1.
 
 When `log.add` returns a warning (the commit record is completely written but the disk reported an error), `say` proceeds normally and prints on stderr: `warning: stored and will be delivered, but the disk reported an error: it may not survive a power loss. Do not resend.`

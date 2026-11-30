@@ -893,12 +893,13 @@ class Box:
 
     # derived facts (message_log.md "Derived facts")
 
-    def last_to(self, name, sender=None):
+    def last_to(self, name, sender=None, *, waking_say=False):
         """The newest committed message delivered to name (from sender, when given)."""
         self._usable()
         for ident in sorted(self.msgs, reverse=True):
             msg = self.msgs[ident]
             if (name in msg["to"] and (sender is None or msg.get("from") == sender)
+                    and (not waking_say or msg["kind"] == "say" and not msg.get("no_wake"))
                     and self.outcome(ident, name)["o"] == "delivered"):
                 return msg
         return None
@@ -2309,8 +2310,9 @@ def quiet_text(view, box, cfg, wall_now, quiet_for, held=(), *, waived=None):
         since = record.get("status_ms") if state not in ("gone",) else None
         line = f"{name} {state}" + (f" {_age(wall_now - since / 1000)}" if since else "") + "."
         got, sent = box.last_to(name), box.last_from(name)
-        if (got and got["kind"] == "say" and not got.get("no_wake") and not got.get("needs_reply")
-                and (sent is None or got["id"] > sent["id"])):
+        last_say = box.last_to(name, waking_say=True)
+        if (last_say and not last_say.get("needs_reply")
+                and (sent is None or last_say["id"] > sent["id"])):
             tentative = True
         line += f" Last received #{got['id']} from {got['from']}." if got else " Last received none."
         line += (f" Last sent #{sent['id']} to {', '.join(sent['to'])}." if sent
@@ -3851,7 +3853,10 @@ def cmd_say(args):
                     return problem
             return None
 
-        guard = (Box(log.path), check)
+        try:
+            guard = (log.read_box()[1], check)
+        except (LogDamage, OSError) as error:
+            refuse(str(error))
     try:
         ident, offset, warning = log.add(sender, names, text, kind="say", file=recorded,
                                          replaces=numbers or None, guard=guard, needs_reply=args.needs_reply,

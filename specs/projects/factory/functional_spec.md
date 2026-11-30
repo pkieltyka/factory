@@ -199,6 +199,14 @@ Each member has its own message folder, which Factory gives it. A member writes 
 - `inbox` shows a waiting copy that a later message replaced as `replaced by message M, not delivered`, a dropped copy with its reason, and `; replaces N` on a message that replaced one sent to this recipient.
 - Replacement is by exact number only, never by topic. Both messages stay in the log.
 
+### 8.9 Linked replies and deferred updates (#246, #248)
+
+`say --needs-reply` creates a separate request for each recipient once the copy is delivered. A committed `--reply-to N` by that recipient, addressed to the original sender, counts as an answer sent. Its own outcome reports whether it arrived. Repeat `--reply-to` to answer several messages and combine it with `--needs-reply` for a follow-up. Links to unflagged messages are valid. An unlinked message or a local pane answer never closes a request.
+
+The requester or operator can end a request using `waive-reply N [--for NAME]`. Replacement or drop ends the affected copy's obligation. A new cancellation closes delivered, sending and unconfirmed requests for that member. Any waiting questions remain held for release or drop. Status and inbox show current reply facts. A quiet note identifies missing linked answers as of its creation time, and keeps an unflagged ordinary message's reply hint tentative.
+
+`say --no-wake` stores a routine update for any recipient without requesting a turn. It is incompatible with reply or replacement flags. The next eligible ordinary delivery can include a bounded trailing index of update numbers and senders and an inbox lookup. The keeper gives a receipt only to an update individually listed in a completed send. Its full body remains readable in the inbox. Excess copies stay queued and visible. Updates alone never start a turn or re-arm quiet. A plain down lists the deferred copies it drops. The guarded send, reply validation and queue transitions are described in [keeper.md](components/keeper.md) and [message_log.md](components/message_log.md).
+
 ## 8a. Autonomous operation
 
 The team works through ready tickets on its own, following the workflow in `FACTORY.md` (direction from the owner; tickets by @pm; a plan by an architect; build by developers; review; pull request and CI by the developer who wrote it; merge by the operator; then the next ticket). The skill's `FACTORY.md` template carries this workflow as the default hand-off, editable per project.
@@ -294,6 +302,8 @@ Additional pane delivery checks:
 12. As a member on each harness (#244): `cancel` during a long turn makes the member report through `say` and leave the task, whether or not the stop was confirmed, while a message sent meanwhile waits as `queued (held)` and is acted on once after `release`; `down --cancel` then `up` makes the resumed member report first and not resume the task; a plain `down`/`up` keeps the usual pickup text. Measured per harness and never deciding the case: whether the stop key ended the turn and how fast, and what one stop key does to an idle member's empty and typed input. A harness that cannot resume is `not_run` for the resume row.
 13. As a member on each harness, read a teammate envelope and a keeper note, check the same IDs and per-recipient outcomes in `inbox`, and reply to the bare sender by Factory `say`. On Claude Code, test sender and body mentions separately against the native peer suggestion event. Preserve authored text.
 14. A working Codex or omp member receives no part of a backlog. After it yields, one paste shows ordered envelopes including a correction. An oversized backlog names the queued tail, which can be read in `inbox` before it arrives. A working Claude Code member still takes a single report in its current turn.
+15. On each member harness, deliver a question to two recipients and link one actual answer. The quiet note names the other recipient and question ID. A waiver or linked answer clears the current status and survives keeper restart.
+16. On each member harness and on a Claude Code and Codex operator, store two deferred updates without typing or starting a turn, then list them in one ordinary delivery. Verify shared receipts and retrieve the full updates via inbox. Cover restart, quiet and overflow.
 
 The cross-team cases run once: two teams with the same member names in one session; `down` of several members sends no notes; owner-added panes in the team tab survive `up` and `down`; a keeper of another version is replaced.
 
