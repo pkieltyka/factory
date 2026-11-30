@@ -1633,6 +1633,8 @@ def inbox_rows(log, name, count=10, *, waived=(), deferred=None):
             outcome["no_wake"] = True
         if originals[ident].get("needs_reply") and waived is not None:
             outcome["reply"] = reply_status(box, originals[ident], name, waived, include_closed=True)
+            outcome["reply_requested"] = ((ident, name) not in box.replies
+                                          and not reply_closed(box, ident, name, waived))
         rows.append((originals[ident], outcome))
     return rows
 
@@ -1653,10 +1655,14 @@ def inbox_count(box, name, oldest):
     return sum(ident >= oldest and name in msg["to"] for ident, msg in box.msgs.items())
 
 
+def reply_closed(box, ident, recipient, waived):
+    return (ident in waived or box.replaced_by(ident, recipient) is not None
+            or box.outcome(ident, recipient)["o"] == "dropped")
+
+
 def reply_status(box, msg, recipient, waived, *, include_closed=False):
     ident, sender = msg["id"], msg["from"]
-    request = box.outcome(ident, recipient)
-    if ident in waived or box.replaced_by(ident, recipient) is not None or request["o"] == "dropped":
+    if reply_closed(box, ident, recipient, waived):
         return f"Reply no longer requested from {recipient} for #{ident}." if include_closed else None
     if answer := box.replies.get((ident, recipient)):
         outcome = box.outcome(answer, sender)
@@ -1665,6 +1671,7 @@ def reply_status(box, msg, recipient, waived, *, include_closed=False):
         command = factory_command("inbox", "--for", sender, inbox_count(box, sender, answer))
         return (f"{recipient} answered #{ident} in #{answer}. To {sender}: {inbox_outcome(outcome)}. "
                 f"Read with {command}.")
+    request = box.outcome(ident, recipient)
     if request["o"] == "delivered":
         return f"{recipient} has not sent a linked reply to #{ident} (from {sender})."
     return f"Reply request #{ident} from {sender} to {recipient}: {inbox_outcome(request)}."
@@ -2132,12 +2139,12 @@ def message_header(msg, recipient):
     return f"{prefix}[message {msg['id']}{sender} | to {recipient} | sent {msg['at']}]"
 
 
-def reply_lead(msg, recipient, state, waived=()):
+def reply_lead(msg, recipient, state, waived=(), *, request_open=True):
     lines = []
     if numbers := msg.get("reply_to"):
         subject = "message" if len(numbers) == 1 else "messages"
         lines.append(f"Reply to {subject} {', '.join(map(str, numbers))}.")
-    if msg.get("needs_reply") and msg["id"] not in waived:
+    if request_open and msg.get("needs_reply") and msg["id"] not in waived:
         sender, ident = msg["from"], msg["id"]
         draft = f"reply-{ident}.md"
         if state is not None:
@@ -4001,7 +4008,8 @@ def cmd_inbox(args):
         print(f"no messages for @{name}")
     for msg, outcome in rows:
         print(message_header(msg, name))
-        for line in reply_lead(msg, name, None if name == cfg.operator["name"] else state, waived or ()):
+        for line in reply_lead(msg, name, None if name == cfg.operator["name"] else state,
+                               request_open=outcome.get("reply_requested", False)):
             print(line)
         print(f"Outcome: {inbox_outcome(outcome)}")
         if line := outcome.get("reply"):

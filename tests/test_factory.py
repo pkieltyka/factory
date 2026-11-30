@@ -2046,8 +2046,13 @@ class ReplyIntentTests(TeamCase):
 
     def test_reply_status_shows_a_queued_correction_to_a_delivered_answer(self):
         question, _ = self.send(self.operator, "reviewer", "please reply", "--needs-reply")
+        instruction = f"--reply-to {question} --file"
+        self.assertIn(instruction, self.cmd(self.reviewer, "inbox")[1])
         answer, _ = self.send(self.reviewer, "operator", "--file", self.draft("answer"), "--reply-to", str(question))
         self.assertEqual(self.outcome(answer, "operator")["o"], "delivered")
+        answered = self.cmd(self.reviewer, "inbox")[1]
+        self.assertIn(f"reviewer answered #{question} in #{answer}. To operator: delivered", answered)
+        self.assertNotIn(instruction, answered)
         self.fake.set_status(self.operator, "working", app="codex")
         correction, _ = self.send(self.reviewer, "operator", "--file", self.draft("correction"),
                                   "--replaces", str(answer))
@@ -2056,6 +2061,24 @@ class ReplyIntentTests(TeamCase):
             self.assertEqual(code, 0, err)
             self.assertIn(f"reviewer answered #{question} in #{correction}. To operator: queued", out)
             self.assertNotIn(f"reviewer answered #{question} in #{answer}", out)
+            self.assertNotIn(instruction, out)
+
+    def test_inbox_preserves_closed_requests_without_an_instruction_to_reply(self):
+        replaced, _ = self.send(self.operator, "reviewer", "lead-dev", "shared question", "--needs-reply")
+        self.send(self.operator, "reviewer", "correction with no question", "--replaces", str(replaced))
+        self.fake.set_status(self.reviewer, "working", app="codex")
+        dropped, _ = self.send(self.operator, "reviewer", "question to drop", "--needs-reply")
+        self.assertEqual(self.cmd(self.operator, "drop", str(dropped))[0], 0)
+
+        code, out, err = self.cmd(self.reviewer, "inbox")
+        self.assertEqual(code, 0, err)
+        for question in (replaced, dropped):
+            self.assertIn(f"Reply no longer requested from reviewer for #{question}", out)
+            self.assertNotIn(f"--reply-to {question} --file", out)
+        self.assertIn("shared question", out)
+        self.assertIn("question to drop", out)
+        self.assertIn("Outcome: dropped (dropped by @operator)", out)
+        self.assertIn(f"--reply-to {replaced} --file", self.cmd(self.lead, "inbox")[1])
 
     def test_answer_can_link_unflagged_say_and_ask_a_new_question(self):
         question, _ = self.send(self.operator, "lead-dev", "question", "--needs-reply")
