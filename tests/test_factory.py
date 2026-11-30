@@ -3693,7 +3693,9 @@ class KeeperTests(TeamCase):
         self.keeper.tick()
         for term, agent_log, ident, recipient in ((lead, lead_log, a, "lead-dev"),
                                                   (reviewer, reviewer_log, b, "reviewer")):
-            self.until(lambda: self.inputs(term, agent_log) == self.wires(ident, recipient=recipient), "one exact input")
+            wanted = self.wires(ident, recipient=recipient)
+            self.until(lambda term=term, agent_log=agent_log, wanted=wanted: self.inputs(term, agent_log) == wanted,
+                       "one exact input")
         self.assertEqual(self.outcome(a)["o"], "delivered")
         self.assertEqual(self.outcome(b, "reviewer")["o"], "delivered")
         self.assertEqual(self.keeper.inflight, {})

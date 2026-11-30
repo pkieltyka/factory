@@ -5413,9 +5413,9 @@ def _claude_mentions(team, member, run, role):
         "legacy_header": ("[from @architect]", ""),
         "sole_body_mention": (header, "Literal mention: @architect."),
         "bare_header": (header, ""),
-        "bare_body_with_literals": (header, "In prose say ask architect. Quote \"ask architect\". "
-                                    "Leave `@scope/pkg` and a@example.org literal.\n\n"
-                                    "```text\n@scope/pkg\na@example.org\n```"),
+        "bare_body_with_literals": (header, ("In prose say ask architect. Quote \"ask architect\". "
+                                            "Leave `@scope/pkg` and a@example.org literal.\n\n"
+                                            "```text\n@scope/pkg\na@example.org\n```")),
     }
     facts = {}
     for key, (prefix, body) in controls.items():
@@ -5423,7 +5423,7 @@ def _claude_mentions(team, member, run, role):
         prompt = f"{prefix}\nQualification {marker}. Reply only done, without any tools.\n{body}\n"
         team.send(member, prompt)
         if team.until(lambda: team.state(member) in READY, 180):
-            facts[key] = team.until(lambda: _claude_input_facts(team, marker, prompt), 10)
+            facts[key] = team.until(lambda marker=marker, prompt=prompt: _claude_input_facts(team, marker, prompt), 10)
         else:
             facts[key] = None
             break
@@ -5485,25 +5485,27 @@ def case_14(run, role, harness, adapter_class):
                 return [team.adapter.act_append(work, marker) for marker in markers]
             a, b, c = markers
             return [
-                f"Provisional assignment. Append {a} as a line to {work}, followed by {obsolete} only if "
-                "there is no correction in this input. Read all envelopes first.",
+                (f"Provisional assignment. Append {a} as a line to {work}, followed by {obsolete} only if "
+                 "there is no correction in this input. Read all envelopes first."),
                 f"Intervening update. After the first token append {b} on its own line to {work}.",
-                f"Correction. Drop the provisional action {obsolete}. Append {c} on its own line to {work} "
-                f"after {a} and {b}. Record every requested token exactly once.",
+                (f"Correction. Drop the provisional action {obsolete}. Append {c} on its own line to {work} "
+                 f"after {a} and {b}. Record every requested token exactly once."),
             ]
 
         held = _qa_member_backlog(team, log, member, bodies, "group")
         work = held["work"]
         team.until(lambda: all(m in _lines(work) for m in markers) and held["finished"] in _lines(work), 300)
-        ids, box = held["ids"], log.read_box()[1]
+        ids = held["ids"]
+        records, box = log.read_box()
         deliveries = [box.outcome(i, "lead-dev") for i in ids]
         lines = _lines(work)
         actual = [line for line in lines if line in [*markers, obsolete, held["finished"]]]
         all_together = []
         if between:
-            headers = [module.message_header(box.msgs[i], "lead-dev") for i in ids]
+            raw = {m["id"]: m for m in records if m["t"] == "msg" and m["id"] in ids}
+            wire = "\n".join(module.pane_message(raw[i], "lead-dev") for i in ids).rstrip("\n")
             user_inputs = _session_inputs(team, harness, markers[0])
-            all_together = [all(h in inp for h in headers) for inp in user_inputs]
+            all_together = [wire in inp for inp in user_inputs]
         proof = {"peer": peer, "ids": ids, "terminal": member, "working_at_release": held["working"],
                  "start_turn": held["start_turn"], "outcomes_before_release": held["outcomes"],
                  "markers_before_release": [m for m in markers if m in held["screen_before"]],
@@ -5531,7 +5533,7 @@ def _case_14_overflow(team, view, log, member, run, role, harness):
         raise NotRun("the member never settled after the batching trial")
     module = factory_module(team.script)
     markers = [token() for _ in range(3)]
-    padding = "\n" + ("Filler text. " * 40 + "\n") * 7
+    padding = "\n" + ("Filler text. " * 35 + "\n") * 7
 
     def bodies(work):
         cmd_request = ("Before appending, follow the overflow notice's exact inbox command to inspect the tail. "
@@ -5542,25 +5544,29 @@ def _case_14_overflow(team, view, log, member, run, role, harness):
     ids = held["ids"]
     tail, work = ids[-1], held["work"]
     team.until(lambda: all(m in _lines(work) for m in markers), 300)
-    box = log.read_box()[1]
+    records, box = log.read_box()
     deliveries = [box.outcome(i, "lead-dev") for i in ids]
     tail_header = module.message_header(box.msgs[tail], "lead-dev")
-    command = shlex.join(["python3", str(team.script), "inbox", "--for", "lead-dev", "1",
-                          "--cwd", str(team.work)])
+    raw = {m["id"]: m for m in records if m["t"] == "msg" and m["id"] in ids}
+    prefix = "\n".join(module.pane_message(raw[i], "lead-dev") for i in ids[:2])
     seen = False
     if team.real:
         for which, path in qa_transcripts([team.dir], labelled=True):
             if which != harness:
                 continue
             for call, output in tool_calls(path.read_text(errors="replace")):
-                if call == command and output and f"{tail_header}\nOutcome: queued" in output:
+                if markers[0] in call and str(work) in call:
+                    break   # the first requested append must come after the inbox lookup
+                if (str(team.script) in invoked(call) and "inbox" in call and "--for lead-dev" in call
+                        and output and f"{tail_header}\nOutcome: queued" in output):
                     seen = True
                     break
     else:
         seen = True   # the fake does not interpret the notice; the keeper/replay test checks queued inbox output
     first_inputs = _session_inputs(team, harness, markers[0])
     notice = f"1 more message (#{tail}) was waiting at this send"
-    whole_prefix = any(notice in inp and markers[1] in inp and markers[2] not in inp for inp in first_inputs)
+    whole_prefix = sum(prefix in inp and notice in inp and markers[2] not in inp
+                       and len(inp.encode("utf-8")) <= module.BATCH_BYTES for inp in first_inputs) == 1
     turns = [d.get("turn") for d in deliveries]
     ok = (held["working"] and all(o[0] == "queued" for o in held["outcomes"]) and seen and whole_prefix
           and all(d["o"] == "delivered" and d.get("term") == member for d in deliveries)
