@@ -40,7 +40,11 @@ The following records are in `/tmp/factory-qa-246-native.YAvWSe/` at `da466bb` (
 
 The OpenCode case 15 trial stopped at `up` exit 3. The Codex Luna reviewer’s brief #2 was still queued busy at return, and the reviewer had become idle at teardown. This precedes the 180 s member-readiness gate. OpenCode and agy case 16 captured the indexed input in `hc read` and verified both receipt tokens.
 
+The OpenCode case 15 rerun passed at `293b90d` (Factory `2ed2936fdda3`), run `20261130T161619Z-3711105`. The OpenCode member was ready 5.6 s after `up`, and the reviewer was sampled ready at 13.2 s. Both received #5. `hc read` showed the exact reply instruction, the only linked answer was #6, and quiet note #7 named only `reviewer`. The waiver survived keeper restart. Record `/tmp/factory-qa-246-opencode-retry.Ws6ouC/opencode-member-15-retry.json`.
+
 Codex operator case 16 passed on `da466bb` with `gpt-6-luna`, run `20261130T161404Z-3696795`. The operator remained at its original turn while both updates were queued and during the keeper restart. One submitted input listed the two IDs on the later ordinary wake, and the operator wrote both retrieved tokens once in order. Record `codex-operator-16.json` in the staged evidence directory.
+
+The staged matrix has 15 passing rows of record, including the Codex overflow row. The earlier startup misses remain in the ledger. Each passing row is attributed to the source that produced it.
 
 ## Regression checks on the integration head
 
