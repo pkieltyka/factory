@@ -5808,7 +5808,8 @@ def case_16(run, role, harness, adapter_class):
             wake_text = team.adapter.act_alone(f"{inbox_command} | tee {shlex.quote(str(receipt))}") + f"\n{task}"
         wake = _deferred_send(team, recipient, caller, wake_text)
         team.until(lambda: all(m in "\n".join(_lines(receipt)) for m in markers), 300)
-        team.until(lambda: team.state(subject) in READY, 180)
+        settled = team.until(lambda: team.state(subject) in READY, 180)
+        after = team.get(subject)
         box = log.read_box()[1]
         deliveries = [box.outcome(i, recipient) for i in [*updates, wake]]
         header = module.message_header(box.msgs[wake], recipient)
@@ -5821,17 +5822,19 @@ def case_16(run, role, harness, adapter_class):
         if not native and seen:
             exact = seen["count"] == 1
         turns = {out.get("turn") for out in deliveries}
-        received = all(out["o"] == "delivered" and out.get("term") == subject for out in deliveries)
+        received = all(out["o"] == "delivered" and out.get("term") == subject and out.get("started") is True
+                       for out in deliveries)
         lines = [line.strip() for line in _lines(receipt)]
         actions = lines if team.real else [m for line in lines for m in markers if line == f"Deferred receipt token {m}"]
         inbox_proved = all(f"Deferred receipt token {m}" in inbox for m in markers)
         ok = (restart and absent and unchanged and inbox_proved and all(o[0] == "queued" for o in queued.values())
-              and exact and received and len(turns) == 1 and all(type(t) is int and t > before["turn"] for t in turns)
-              and actions == markers)
+              and exact and received and settled and after["turn"] > before["turn"] and len(turns) == 1
+              and all(type(t) is int and t >= before["turn"] for t in turns) and actions == markers)
         run.row(16, subcase, role, harness, "pass" if ok else "fail",
                 "one waking message indexes both updates after restart, and the recipient reads their full contents",
                 proof={"peer": peer, "updates": updates, "wake": wake, "keeper_restart": restart,
-                       "before_turn": before["turn"], "pre_wake_turn": before_wake["turn"], "absent": absent,
+                       "before_turn": before["turn"], "pre_wake_turn": before_wake["turn"], "after_turn": after["turn"],
+                       "absent": absent,
                        "queued": queued, "inbox_proved": inbox_proved, "input_seen": seen, "exact_input": bool(exact),
                        "deliveries": deliveries, "actions": actions},
                 reason=None if ok else "the deferred queue, one indexed input or both retrieved tokens were unproved")
