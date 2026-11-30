@@ -1819,13 +1819,13 @@ class DeliveryDecisionTests(unittest.TestCase):
 
     def test_head_prefers_newest_startup_brief_then_preserves_order(self):
         first = self.message(1)
-        self.assertEqual(factory.head_of("lead-dev", self.box, False), (first, []))
+        self.assertEqual(factory.eligible_messages("lead-dev", self.box, False), ([first], []))
         older = self.message(2, "brief")
         latest = self.message(3, "brief")
-        self.message(4)
-        self.assertEqual(factory.head_of("lead-dev", self.box, True), (first, []))
-        self.assertEqual(factory.head_of("lead-dev", self.box, False), (latest, [older]))
-        self.assertEqual(factory.head_of("another", self.box, False), (None, []))
+        later = self.message(4)
+        self.assertEqual(factory.eligible_messages("lead-dev", self.box, True), ([first, older, latest, later], []))
+        self.assertEqual(factory.eligible_messages("lead-dev", self.box, False), ([latest], [(older, "superseded")]))
+        self.assertEqual(factory.eligible_messages("another", self.box, False), ([], []))
 
 
 class ManualClock:
@@ -1863,6 +1863,21 @@ class MessageEnvelopeTests(unittest.TestCase):
         note = {**msg, "kind": "note", "from": "factory", "to": ["boss"], "text": "team quiet"}
         self.assertEqual(factory.pane_message(note, "boss"),
                          "[factory note] [message 359 | to boss | sent 2026-11-28T23:59:59Z]\nteam quiet\n")
+
+    def test_batch_budget_uses_utf8_and_an_intact_singleton(self):
+        first = {"id": 1, "kind": "say", "from": "boss", "at": "2026-11-28T23:59:59Z", "text": "é" * 600}
+        second = {**first, "id": 2}
+        messages = [first, second]
+        exact = len("\n".join(factory.pane_message(m, "lead-dev") for m in messages).encode("utf-8"))
+        with patch.object(factory, "BATCH_BYTES", exact):
+            self.assertEqual(factory.batch_prefix(messages, "lead-dev"), (2, ""))
+        with patch.object(factory, "BATCH_BYTES", exact - 1):
+            count, foot = factory.batch_prefix(messages, "lead-dev")
+            self.assertEqual(count, 1)
+            self.assertIn("1 more message (#2)", foot)
+        with patch.object(factory, "BATCH_BYTES", 10):
+            self.assertEqual(factory.batch_prefix(messages, "lead-dev"), (1, foot))
+            self.assertEqual(factory.batch_prefix([first], "lead-dev"), (1, ""))
 
 
 class TeamCase(HcBackend, unittest.TestCase):
@@ -2711,6 +2726,8 @@ class TeamCommandTests(TeamCase):
         lead = self.member_terms()["lead-dev"]
         self.assertTrue(self.fake.sent(lead)[-1].rstrip().endswith("No reply needed."))
         self.assertIn("mention any work you have already picked up", self.fake.sent(unbriefed)[-1])
+        self.assertIn("Send operator one line saying `ready`", self.fake.sent(unbriefed)[-1])
+        self.assertNotIn("Send @operator", self.fake.sent(unbriefed)[-1])
         code, _, err = self.cmd(self.operator, "brief", "--send", "pm")
         self.assertEqual(code, 2)
         self.assertIn("not running: @pm", err)
@@ -3363,9 +3380,12 @@ class QuietTests(TeamCase):
         self.clock.sleep(1000)
         with patch.object(factory.Keeper, "_quiet", quiet_then_move):
             self.keeper.tick()
+        note = self.quiet_notes()[0]["id"]
+        self.assertEqual(self.outcome(note, "operator")["o"], "queued")
+        self.assertEqual(self.jobs, [])
+        self.keeper.tick()
         self.run_jobs()
         self.keeper.tick()
-        note = self.quiet_notes()[0]["id"]
         outcome = self.outcome(note, "operator")
         self.assertEqual((outcome["o"], outcome["term"]), ("delivered", self.moved))
         self.assertEqual(self.fake.sent(self.operator), [])
@@ -3682,6 +3702,146 @@ class KeeperTests(TeamCase):
         self.assertNotIn("second", "\n".join(self.pane))
 
     @fake_only
+    def test_between_turns_batches_the_backlog_and_leaves_steering_alone(self):
+        operator, _ = self.terminal("operator", kind="operator")
+        member, _ = self.member()
+        reviewer, _ = self.terminal("reviewer")
+        self.briefed("reviewer", reviewer)
+        self.fake.set_status(operator, "working", app="codex")
+        self.fake.set_status(member, "working", app="omp")
+        self.fake.set_status(reviewer, "working", app="claude-code")
+        bodies = ("54 review again", "55 first update", "58 second update", "67 already merged", "70 next task")
+        ids = tuple(self.log.add("pm", ["operator", "lead-dev", "reviewer"], body)[0] for body in bodies)
+        self.keeper.tick()
+        self.run_jobs()
+        self.assertEqual(self.inputs(operator, None), [])
+        self.assertEqual(self.inputs(member, None), [])
+        self.assertEqual(self.inputs(reviewer, None), self.wires(ids[0], recipient="reviewer"))
+        self.fake.set_status(operator, "done", app="codex")
+        self.fake.set_status(member, "idle", app="omp")
+        self.deliver()
+        for terminal, name in ((operator, "operator"), (member, "lead-dev")):
+            receipts = [self.outcome(ident, name) for ident in ids]
+            self.assertEqual(self.inputs(terminal, None), ["\n".join(self.wires(*ids, recipient=name))])
+            self.assertTrue(all(r["o"] == "delivered" and r["term"] == terminal for r in receipts))
+            self.assertEqual(len({r["turn"] for r in receipts}), 1)
+
+    @fake_only
+    def test_stale_quiet_and_ready_notes_never_enter_a_batch(self):
+        operator, _ = self.terminal("operator", kind="operator")
+        self.fake.set_status(operator, "idle", app="codex")
+        quiet = self.log.add("factory", ["operator"], "team quiet", kind="note", meta={"what": "quiet"})[0]
+        first = self.add("operator", "there is work")
+        middle = self.log.add("factory", ["operator"], "ready old work", kind="note",
+                              meta={"what": "ready", "quiet_id": quiet})[0]
+        second = self.add("operator", "different work")
+        tail = self.log.add("factory", ["operator"], "ready still older work", kind="note",
+                            meta={"what": "ready", "quiet_id": quiet})[0]
+        self.deliver()
+        self.assertEqual(self.inputs(operator, None), ["\n".join(self.wires(first, second, recipient="operator"))])
+        for ident in (quiet, middle, tail):
+            self.assertEqual(self.outcome(ident, "operator")["why"], "no longer true")
+
+    @fake_only
+    def test_lost_batch_reply_never_retypes_and_leaves_later_arrivals_independent(self):
+        term, _ = self.member()
+        self.fake.set_status(term, "idle", app="codex")
+        ids = tuple(self.add("lead-dev", text) for text in ("first", "second", "third"))
+        self.keeper.tick()
+        self.assertEqual(self.keeper.inflight, {"lead-dev": ids})
+        later = self.add("lead-dev", "arrived after claim")
+        self.jobs.clear()
+        self.hc.send(term, self.wires(ids[0])[0])
+        self.keeper.results.put(("lead-dev", ids, term, factory.HcDown(True, "lost reply after typing a prefix")))
+        self.deliver()
+        self.assertEqual([self.outcome(i)["o"] for i in (*ids, later)],
+                         ["unconfirmed", "unconfirmed", "unconfirmed", "delivered"])
+        self.assertEqual(self.inputs(term, None), self.wires(ids[0], later))
+
+    @fake_only
+    def test_failed_claim_never_types_a_partial_batch(self):
+        term, _ = self.member()
+        self.fake.set_status(term, "idle", app="codex")
+        first, second, third = (self.add("lead-dev", text) for text in ("first", "second", "third"))
+        append = self.keeper.log._append
+
+        def fail_last(record):
+            if json.loads(record)["id"] == third:
+                raise OSError("last claim could not be written")
+            return append(record)
+
+        with patch.object(self.keeper.log, "_append", side_effect=fail_last):
+            self.keeper.tick()
+        self.assertTrue(self.keeper.damaged)
+        self.assertEqual(self.jobs, [])
+        self.assertEqual(self.inputs(term, None), [])
+        self.assertEqual([self.outcome(i)["o"] for i in (first, second, third)], ["sending", "sending", "queued"])
+        self.clock.sleep(60)
+        self.deliver()
+        self.assertEqual([self.outcome(i)["o"] for i in (first, second, third)],
+                         ["unconfirmed", "unconfirmed", "delivered"])
+        self.assertEqual(self.inputs(term, None), self.wires(third))
+
+    @fake_only
+    def test_batch_claim_without_checkpoint_and_receipts_without_started_true(self):
+        term, _ = self.member()
+        self.fake.set_status(term, "idle", app="omp")
+        ids = tuple(self.add("lead-dev", text) for text in ("first", "second", "third"))
+        self.log.check_path.unlink()
+        self.fake.rule("send", **{term: {"started": False}})
+        with patch.object(factory.Log, "_write_checkpoint"):
+            self.deliver()
+        self.assertFalse(self.log.check_path.exists())
+        self.assertEqual(self.inputs(term, None), ["\n".join(self.wires(*ids))])
+        self.assertTrue(all(self.outcome(i)["o"] == "delivered" and self.outcome(i)["started"] is False for i in ids))
+
+    @fake_only
+    def test_overflow_names_and_preserves_the_whole_contiguous_tail(self):
+        term, _ = self.member()
+        self.fake.set_status(term, "idle", app="codex")
+        first = self.add("lead-dev", "é" * 3500)
+        middle = self.add("lead-dev", "ø" * 1000)
+        rest = tuple(self.add("lead-dev", str(n)) for n in range(11))
+        self.keeper.tick()
+        queued = [self.outcome(i)["o"] for i in (middle, *rest)]
+        self.assertEqual(queued, ["queued"] * 12)
+        self.run_jobs()
+        wire = self.inputs(term, None)[0]
+        self.assertLessEqual(len(wire.encode("utf-8")), factory.BATCH_BYTES)
+        self.assertTrue(wire.startswith(self.wires(first)[0] + "\n"))
+        self.assertIn(f"12 more messages (#{middle} to #{rest[-1]})", wire)
+        self.assertIn(CMD("inbox", "--for", "lead-dev", 12), wire)
+        self.fake.set_status(term, "idle", app="codex")
+        self.deliver()
+        self.assertEqual(self.inputs(term, None)[1], "\n".join(self.wires(middle, *rest)))
+
+    @fake_only
+    def test_batch_settlement_retries_without_overwriting_a_committed_receipt(self):
+        term, _ = self.member()
+        self.fake.set_status(term, "idle", app="omp")
+        first, second = (self.add("lead-dev", text) for text in ("first", "second"))
+        self.keeper.tick()
+        self.run_jobs()
+        append = self.keeper.log._append
+
+        def fail_second(record):
+            if json.loads(record)["id"] == second:
+                raise OSError("second receipt could not be written")
+            return append(record)
+
+        with patch.object(self.keeper.log, "_append", side_effect=fail_second):
+            self.keeper.tick()
+        self.assertFalse(self.keeper._drained())
+        self.assertEqual((self.outcome(first)["o"], self.outcome(second)["o"]), ("delivered", "sending"))
+        self.clock.sleep(60)
+        self.keeper.tick()
+        self.assertTrue(self.keeper._drained())
+        self.assertEqual(self.outcome(second)["o"], "delivered")
+        self.assertEqual(self.inputs(term, None), ["\n".join(self.wires(first, second))])
+        outcome_rows = [r for r in self.log.read()[0] if r["t"] == "out" and r["id"] == first]
+        self.assertEqual([r["o"] for r in outcome_rows], ["sending", "delivered"])
+
+    @fake_only
     def test_held_head_does_not_delay_other_recipients_and_preserves_order(self):
         term, _ = self.member(status="working")
         operator, _ = self.terminal("operator", kind="operator")
@@ -3708,7 +3868,7 @@ class KeeperTests(TeamCase):
     @fake_only
     def test_a_working_codex_operator_gets_both_messages_after_its_turn(self):
         """keeper.md §9 (#173): nothing is typed while a Codex operator works; the head reads busy once, the next
-        waiting; both are delivered once each, in order, when it is idle, through hc's idle guard."""
+        waiting; both are delivered in one input when it is idle, through hc's idle guard."""
         operator, _ = self.terminal("operator", kind="operator")
         self.fake.set_status(operator, "working", app="codex")
         sends = []
@@ -3723,12 +3883,13 @@ class KeeperTests(TeamCase):
                          ("busy", "waiting"))
         self.assertEqual(sum(f"#{first} @pm -> @operator queued: busy" in line for line in self.pane), 1)
         self.assertEqual((self.jobs, self.inputs(operator, None)), ([], []))
-        for ident in (first, second):
-            self.fake.set_status(operator, "idle", app="codex")
-            self.deliver()
-            self.assertEqual(self.outcome(ident, "operator")["o"], "delivered")
-        self.assertEqual(self.inputs(operator, None), self.wires(first, second, recipient="operator"))
-        self.assertEqual(sends, ["idle", "idle"])
+        self.fake.set_status(operator, "idle", app="codex")
+        self.deliver()
+        outcomes = [self.outcome(ident, "operator") for ident in (first, second)]
+        self.assertTrue(all(o["o"] == "delivered" and o["term"] == operator for o in outcomes), outcomes)
+        self.assertEqual(outcomes[0]["turn"], outcomes[1]["turn"])
+        self.assertEqual(self.inputs(operator, None), ["\n".join(self.wires(first, second, recipient="operator"))])
+        self.assertEqual(sends, ["idle"])
 
     @fake_only
     def test_a_refused_idle_guard_requeues_the_same_message(self):
@@ -3821,7 +3982,7 @@ class KeeperTests(TeamCase):
         self.keeper.tick()
         self.clock.sleep(factory.LATCH_AFTER)
         self.jobs.clear()
-        self.keeper.results.put(("operator", first, operator, factory.HcError("finished", "gone")))
+        self.keeper.results.put(("operator", (first,), operator, factory.HcError("finished", "gone")))
         self.keeper.tick()
         self.assertEqual(self.outcome(first, "operator")["why"], "gone")
         self.assertEqual(self.outcome(second, "operator")["why"], "gone")
@@ -3867,7 +4028,7 @@ class KeeperTests(TeamCase):
     def finish_job(self, term, ident, outcome, name="lead-dev"):
         self.assertEqual(len(self.jobs), 1)
         self.jobs.clear()
-        self.keeper.results.put((name, ident, term, outcome))
+        self.keeper.results.put((name, (ident,), term, outcome))
 
     @fake_only
     def test_pretyping_failure_retries_without_reordering(self):
@@ -4044,7 +4205,7 @@ class KeeperTests(TeamCase):
                 self.finish_job(term, ident, factory.HcError("finished", "gone"))
                 self.keeper.tick()
                 self.keeper.tick()
-                self.assertEqual(self.keeper.inflight, {"lead-dev": ident})
+                self.assertEqual(self.keeper.inflight, {"lead-dev": (ident,)})
                 self.assertEqual(len(self.keeper.unsettled), 1)
                 self.assertEqual(self.outcome(ident)["o"], "sending")
                 self.assertEqual(self.outcome(later)["why"], "waiting")
@@ -4080,20 +4241,22 @@ class KeeperTests(TeamCase):
         self.assertFalse(self.inputs(term, None))
 
     @fake_only
-    def test_wire_text_is_read_after_the_claim(self):
+    def test_repaired_payload_is_reselected_before_the_claim(self):
         term, _ = self.member()
         ident = self.add("lead-dev")
-        claim = self.keeper.log.out
+        claim = self.keeper.log.claim_many
 
-        def change_before_claim(box, msgid, *args, **kwargs):
-            if msgid == ident and args[1] == "sending":
-                before = self.log.path.stat()
-                self.log.path.write_bytes(self.log.path.read_bytes().replace(b'"first"', b'"fixed"'))
-                os.utime(self.log.path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000))
-            return claim(box, msgid, *args, **kwargs)
+        def change_before_claim(box, recipient, messages, terminal):
+            before = self.log.path.stat()
+            self.log.path.write_bytes(self.log.path.read_bytes().replace(b'"first"', b'"fixed"'))
+            os.utime(self.log.path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000))
+            return claim(box, recipient, messages, terminal)
 
-        with patch.object(self.keeper.log, "out", side_effect=change_before_claim):
+        with patch.object(self.keeper.log, "claim_many", side_effect=change_before_claim):
             self.keeper.tick()
+        self.assertFalse(self.jobs)
+        self.assertEqual(self.outcome(ident)["o"], "queued")
+        self.keeper.tick()
         self.run_jobs()
         self.keeper.tick()
         self.assertEqual(self.inputs(term, None), self.wires(ident))

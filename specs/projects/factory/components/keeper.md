@@ -88,12 +88,12 @@ For each recipient `name` with pending pairs and not in `inflight`:
 
 ```python
 ready = name == operator or (t := view.terminal(name)) and t["address"] in box.briefed()
-msg, superseded = head_of(name, box, ready)
-for old in superseded: log.out(box, old["id"], name, "dropped", why="superseded")
-action = decide(name, msg, view, box, cfg, now, op_null_since, still_true)
+messages, drops = eligible_messages(name, box, ready)
+# Verify selected drops against the refreshed log before writing them.
+action = decide(name, messages[0], view, box, cfg, now, op_null_since)
 ```
 
-`head_of`: for a ready recipient, the oldest pending message. For a member that is not ready, the newest pending `brief` (older pending briefs are superseded), or, with no pending brief, the oldest pending message (which `decide` then queues as `not ready`).
+`eligible_messages` returns queued copies in committed order and a list of drops with reasons. An unbriefed member gets only the newest pending brief. Older pending briefs are superseded. With no pending brief, ordinary work stays not ready. For recipients that accept steering the keeper considers just the first eligible copy. Before a hand-off with conditional notes, it refreshes the view and the log, drops stale notes throughout the selection, and defers if the route changed.
 
 `decide` is a pure function of its arguments. The first matching row wins.
 
@@ -122,19 +122,19 @@ Applying the action:
 
 | Action | Effect |
 |---|---|
-| `send` | `log.out(box, id, name, "sending", term=term)`; if it returns True, read the message text from the refreshed box, set `inflight[name] = id`, and start a worker with the recipient, ID, terminal and text bound. If the claim fails to sync, nothing is typed. After recovery a visible but unsynced claim becomes `unconfirmed` |
+| `send` | `Log.claim_many` refreshes the log under one exclusive lock and validates the whole selected prefix before writing any `sending` record. It returns the current claimed records. The keeper renders those records, puts their ordered IDs in the recipient's slot and launches one worker. A claim write failure types nothing and recovery marks unresolved claims `unconfirmed`. |
 | `queue` | `log.out(…, "queued", why=why)` for the head only, and only when `why` differs from its current outcome. With `gone` or `not ready`: the same for every pending pair of that recipient |
 | `drop` | `log.out(…, "dropped", why=why)`; with `stopped by down`, for every pending pair of that recipient |
 | `hold` | nothing; the default `queued (waiting)` stands |
 | `latch` | `hc.label(operator terminal, {"factory.kind": "operator-lost"})`, then as `("queue", "gone")` (§7.4) |
 
-The keeper uses `pane_message(msg, recipient)` after claiming the pair. The header carries the log ID, bare sender name, recipient and original UTC time. Notes start with `[factory note]` and omit the sender. The body is unchanged except for a final newline if it had none (§8.1). `_send` calls `hc.send(term, wire)`, or `hc.send(term, wire, "idle")` for O6 and M7, with no reply timeout, then puts `(name, id, term, result_or_exception)` on `results`.
+The keeper uses `pane_message(msg, recipient)` after claiming the selected copies. The header carries the log ID, bare sender name, recipient and original UTC time. Notes start with `[factory note]` and omit the sender. The body is unchanged except for a final newline if it had none (§8.1). `_send` calls `hc.send(term, wire)`, or `hc.send(term, wire, "idle")` for O6 and M7, with no reply timeout, then puts `(name, ids, term, result_or_exception)` on `results`.
 
 The view is at most a few milliseconds old when `hc.send` is called: the "checked right before each send" of §8.2. The known limit (a harness that quits during `draft_wait`) is `hc`'s.
 
 ## 4. Handling a send result
 
-Settled results free the recipient's slot in `inflight`. A withheld result holds the slot.
+Apply the receipt to each claimed ID separately. A valid receipt with `started=false` records a typed envelope with no observed turn start. A lost reply or possible partial write supplies no per-envelope boundary, so all unresolved copies are `unconfirmed`. A withheld result or interrupted settlement holds the recipient's slot until reconciled. Already settled copies remain unchanged.
 
 | Result | Record | Also |
 |---|---|---|
@@ -283,8 +283,10 @@ The keeper is always started without a pane. Only `up` gives it one: it adds the
 Built for Codex, in both roles (#173). As operator, in both failing upgrade trials a report was submitted whole into the working turn and the model acted only on the instruction that started it. As a member, two reports submitted into one working turn got one action (case 7 two-senders at a65a1fe). omp, in both roles (#175): as operator at 1be599e (case 7 suffix and pending-restart), a report arriving while omp worked replaced an earlier, independent report, which was never acted on. `harnesses.toml` has `deliver = "idle"` on `[codex]` and `[omp]`. The rows read the routed terminal's live root status: `harness_for_app(status["app"])` names the harness (a table key, or the key whose `status_app` it is: agy reports `antigravity`, Claude Code `claude-code`), the formation's harness only when no app is reported. The rule applies when that harness's `deliver` is `idle`, so a reported app wins over the formation, and another harness in a former Codex pane is not affected. A null operator status keeps O2 and O3. A member's own rows (M1 to M5: stopped, gone, starting, not ready, blocked) come first. Other members still take messages mid-turn.
 
 - `working` → `queued (busy)` for the head, written once while unchanged; later messages stay `queued (waiting)` behind it. Each tick decides again; no wakeup is needed.
-- `idle` → `hc.send(term, wire, "idle")`. hc refuses with `status_mismatch` and types nothing when the terminal is no longer idle, including a send held behind the owner's draft and released into the owner's turn (measured on private hc 0.1.20). The same ID goes back to `queued (busy)`.
+- `idle` → `hc.send(term, wire, "idle")`. hc refuses with `status_mismatch` and types nothing when the terminal is no longer idle, including a send held behind the owner's draft and released into the owner's turn (measured on private hc 0.1.20). The same IDs go back to `queued (busy)`.
 - `done` or `error` → an ordinary send, from the tick's own view. hc's `if` names one state, so these are not guarded: the state can change after the read, including during a full draft hold (#178 request 4).
+
+When the recipient can take input, one paste carries the largest contiguous queued prefix that fits 8 KiB, including headers, separators and an overflow notice. A single intact message can exceed that budget and goes alone. The notice gives the count and first/last IDs of the omitted copies and a recipient-specific inbox command. Read that range before deciding what to do and use IDs to avoid acting twice. New arrivals go in a later dispatch.
 
 Limits. An operator that never leaves `working` receives nothing from Factory; `status` shows the backlog. `inbox` prints a queued message's text before it is typed, so an operator that acts on it there can repeat the work when Factory types it later: `leading.md` tells it to leave queued rows to Factory. `say` adds to a `queued (busy)` line the recipient whose turn it waits for: "Factory will deliver it when the operator's turn ends.", or "… when @NAME's turn ends." for a member.
 

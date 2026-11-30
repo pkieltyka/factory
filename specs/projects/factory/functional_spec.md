@@ -132,6 +132,8 @@ A team is one repository checkout (its main worktree) in one `hc` session. Every
 
 `say` delivers every message by typing it into the recipient's terminal. The text arrives with a header like `[message 358 | from lead-dev | to reviewer | sent 2026-11-28T22:30:45Z]` followed by the message as written; Factory adds a final newline when the message lacks one, so a trailing `@name`, `$skill` or `/command` cannot swallow the submit (v1 #18, proven by §10.7). The log keeps the message exactly as written. `hc` adds no sender tag. The recipient uses the bare sender name with `say` to reply. Keeper notes start with `[factory note]` and omit the sender field.
 
+For a between-turns recipient (§8.3), one input carries the oldest queued envelopes that fit the 8 KiB grouping budget, with an intact singleton exception. An overflow notice gives the omitted count and ID range to check in `inbox` before acting. Each copy keeps its own log identity and outcome.
+
 ### 8.2 Protection
 
 - **The owner's unsent text:** `hc` holds a message while the owner has unsent text in the recipient's pane, for up to `draft_wait` (§2), then types it in after that text and submits both. Factory cannot see the draft, so its guarantee is `draft_wait`: `check` warns when it is under 10 minutes, and the docs tell owners to raise it. Holding a message without that limit needs an `hc` option to fail instead of typing; Factory asks herdr-core for it, and uses it to queue the message once it exists.

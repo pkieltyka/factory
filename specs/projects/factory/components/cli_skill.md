@@ -152,7 +152,7 @@ Every file below is product (the agents read it). The rule for all of them: dele
 
 Outcome paragraph for `member-prompt.md`:
 
-> Run the send command alone (no `cd &&`, pipe, redirect or trailing `echo`). Factory adds your sender line and prints a message ID and one outcome per recipient. `delivered`: it was typed into their pane. `sending` or `queued`: Factory will finish it; do nothing more and never resend. `unconfirmed` or `dropped`: it may not have arrived; tell {operator} which message and recipient, and resend only when asked. `nothing sent`: nothing was stored. Fix what the line says, then send again. `not stored` or `not confirmed stored`: follow the diagnostic. When it says not to resend, tell {operator}. Factory removes your file once every recipient has the message.
+> Run the send command alone (no `cd &&`, pipe, redirect or trailing `echo`). Factory adds the message header and prints a message ID and one outcome per recipient. `delivered`: it was typed into their pane. `sending` or `queued`: Factory will finish it; do nothing more and never resend. `unconfirmed` or `dropped`: it may not have arrived; tell {operator} which message and recipient, and resend only when asked. `nothing sent`: nothing was stored. Fix what the line says, then send again. `not stored` or `not confirmed stored`: follow the diagnostic. When it says not to resend, tell {operator}. Factory removes your file once every recipient has the message.
 
 Note table for `leading.md`.
 

@@ -1328,6 +1328,38 @@ class Log:
             self._refresh(box)
             return self._out_locked(box, rec)
 
+    @staticmethod
+    def _queued_message(box, selected, recipient):
+        current = box.msgs.get(selected["id"])
+        if (current == selected and recipient in current["to"]
+                and box.outcome(current["id"], recipient)["o"] == "queued"):
+            return current
+        return None
+
+    def claim_many(self, box, recipient, messages, term):
+        """Claim a whole selection before typing anything. Return the validated message records in order."""
+        ids = [msg["id"] for msg in messages]
+        if ids != sorted(set(ids)):
+            raise ValueError("claim IDs must be distinct and ordered")
+        with self.locked(exclusive=True):
+            self._refresh(box)
+            current = tuple(self._queued_message(box, msg, recipient) for msg in messages)
+            if any(msg is None for msg in current):
+                return ()
+            for ident in ids:
+                rec = self._check_out(box, ident, recipient, "sending", {"term": term})
+                self._out_locked(box, rec)
+            return current
+
+    def drop_selected(self, box, message, recipient, reason):
+        """Drop a queued copy only if it is still the message the keeper selected."""
+        with self.locked(exclusive=True):
+            self._refresh(box)
+            if self._queued_message(box, message, recipient) is None:
+                return False
+            rec = self._check_out(box, message["id"], recipient, "dropped", {"why": reason})
+            return self._out_locked(box, rec)
+
     def drop_queued(self, box, names, why="stopped by down"):
         """down's batch: drop every pair still queued to one of names, in one locked section; the count written."""
         names = set(names)
@@ -1776,14 +1808,39 @@ def pane_message(msg, recipient, lead=()):
     return wire if wire.endswith("\n") else wire + "\n"
 
 
-def head_of(name, box, ready):
-    """The next message for a recipient and any older startup briefs it supersedes."""
-    pending = [msg for msg, _ in box.pending(name)]
+def eligible_messages(name, box, ready):
+    """Ordered queued copies, plus superseded startup briefs and their drop reasons."""
+    pending = [msg for msg, _ in box.pending(name) if box.outcome(msg["id"], name)["o"] == "queued"]
     if not ready:
         briefs = [msg for msg in pending if msg["kind"] == "brief"]
         if briefs:
-            return briefs[-1], briefs[:-1]
-    return (pending[0] if pending else None), []
+            return briefs[-1:], [(msg, "superseded") for msg in briefs[:-1]]
+    return pending, []
+
+
+BATCH_BYTES = 8192
+
+
+def batch_prefix(messages, recipient):
+    """Length of the largest whole prefix that fits, and the notice for its queued remainder."""
+    size, count, notice = 0, 0, ""
+    for n, message in enumerate(messages, 1):
+        size += len(pane_message(message, recipient).encode("utf-8")) + (1 if n > 1 else 0)
+        if n > 1 and size > BATCH_BYTES:
+            break
+        if n == len(messages):
+            return n, ""
+        first, last, total = messages[n]["id"], messages[-1]["id"], len(messages) - n
+        ids = f"#{first}" if first == last else f"#{first} to #{last}"
+        subject = "1 more message" if total == 1 else f"{total} more messages"
+        command = factory_command("inbox", "--for", recipient, total)
+        footer = (f"{subject} ({ids}) {'was' if total == 1 else 'were'} waiting at this send. "
+                  f"Before starting work, read them with {command}. "
+                  "Raise the count until the full range is visible. Use message IDs to avoid acting twice.\n")
+        # Always make progress when even one intact envelope plus its notice exceeds the grouping budget.
+        if n == 1 or size + 1 + len(footer.encode("utf-8")) <= BATCH_BYTES:
+            count, notice = n, footer
+    return count, notice
 
 
 def _quiet_or_ready_note(msg):
@@ -1837,13 +1894,17 @@ def between_turns(status, formed, address):
     """keeper.md §9, in either role: a harness that may ignore text typed into a working turn (Codex, #173, as
     operator and as member) gets Factory's messages between turns. The live app names the harness, the formation's
     only when none is reported. -> the send or busy action."""
-    harness = harness_for_app(status["app"]) if status.get("app") else formed
-    if TABLE.get(harness or "", {}).get("deliver") == "idle":
+    if delivers_between_turns(status, formed):
         if status.get("state") == "working":
             return "queue", "busy"
         if status.get("state") == "idle":
             return "send", address, "idle"         # hc refuses, typing nothing, if it starts working
     return "send", address
+
+
+def delivers_between_turns(status, formed):
+    harness = harness_for_app(status["app"]) if status.get("app") else formed
+    return TABLE.get(harness or "", {}).get("deliver") == "idle"
 
 
 def _age(seconds):
@@ -1875,9 +1936,8 @@ def quiet_now(view, box, cfg, wall_now, monotonic_now, inflight, op_null_since):
     for name in dict.fromkeys(name for _, name in box.pending()):
         terminal = view.terminal(name)
         ready = name == cfg.operator["name"] or (terminal is not None and terminal["address"] in briefed)
-        pending = [msg for msg, _ in box.pending(name) if not _quiet_or_ready_note(msg)]
-        briefs = [msg for msg in pending if msg["kind"] == "brief"] if not ready else []
-        head = briefs[-1] if briefs else pending[0] if pending else None
+        messages, _ = eligible_messages(name, box, ready)
+        head = next((msg for msg in messages if not _quiet_or_ready_note(msg)), None)
         if head is not None and decide(name, head, view, box, cfg, monotonic_now, op_null_since)[0] == "send":
             return False
     return True
@@ -2063,7 +2123,7 @@ class Keeper:
         try:
             for msg, recipient in self.box.pending():
                 ident = msg["id"]
-                if self.inflight.get(recipient) != ident and self.box.outcome(ident, recipient)["o"] == "sending":
+                if ident not in self.inflight.get(recipient, ()) and self.box.outcome(ident, recipient)["o"] == "sending":
                     self._record(msg, recipient, "unconfirmed", why=why)
         except (LogDamage, NotStored, OSError) as error:
             self._log_failed(error)
@@ -2124,7 +2184,7 @@ class Keeper:
         if self._beat_fd is not None:
             os.utime(self._beat_fd)
         self._check_version(self.clock.monotonic())
-        previous = set(self.inflight.items())
+        previous = self.inflight.copy()
         self._drain_results()
         if not self._read_team():
             return
@@ -2151,11 +2211,15 @@ class Keeper:
         if null_terminal != self._null_terminal:
             self._null_terminal = null_terminal
             self.op_null_since = now if null_terminal is not None else None
-        for recipient, ident in self.inflight.items():
-            pair = recipient, ident
-            if pair in previous and pair not in self.held and ident in self.box.msgs:
-                self.held.add(pair)
-                self._emit_outcome(self.box.msgs[ident], recipient, "sending (held)")
+        for recipient, ids in self.inflight.items():
+            if previous.get(recipient) != ids:
+                continue
+            for ident in ids:
+                pair = recipient, ident
+                msg = self.box.msgs.get(ident)
+                if pair not in self.held and msg is not None and self.box.outcome(ident, recipient)["o"] == "sending":
+                    self.held.add(pair)
+                    self._emit_outcome(msg, recipient, "sending (held)")
         if self.cfg is None or self.stop:
             return
         try:
@@ -2296,20 +2360,31 @@ class Keeper:
         stamp = time.strftime("%H:%M:%S", time.localtime(self.clock.time()))
         self.emit(f"{stamp} #{ident} note: ready work")
 
-    def _still_true(self, msg, view, now):
-        """For a quiet or ready note about to be handed off: (still true, the fresh view to route it by), from
-        team.json, the team view and the log read again now, not from what this tick saw earlier."""
+    def _fresh_candidates(self, name, messages, view, now):
+        """Recheck conditional notes wherever they occur in the proposed input."""
+        def route(current):
+            return decide(name, messages[0], current, self.box, self.cfg, now, self.op_null_since)
+
+        selected_route = route(view)
         try:
             team = read_team(self.state)
-            view = team_view(self.hc, self.team["team"])
+            fresh = team_view(self.hc, self.team["team"])
             self.log.refresh(self.box)
         except (Problem, HcDown, HcError, LogDamage, OSError):
-            return False, None
-        return self._true_in(msg, view, team, now), view
+            return [], view
+        if route(fresh) != selected_route or self._batch_mode(name, fresh) != self._batch_mode(name, view):
+            return [], fresh
+        kept = []
+        for msg in messages:
+            if not _quiet_or_ready_note(msg) or self._true_in(msg, fresh, team, now):
+                kept.append(msg)
+            elif not self._drop_selected(msg, name, "no longer true"):
+                return [], fresh
+        return kept, fresh
 
     def _true_in(self, msg, view, team, now):
         operator = view.operator
-        if (team.get("up") is not True or operator is None or operator.get("status") is None
+        if (not team or team.get("up") is not True or operator is None or operator.get("status") is None
                 or operator["status"]["state"] == "blocked"):
             return False
         if not quiet_now(view, self.box, self.cfg, self.clock.time(), now, self.inflight, self.op_null_since):
@@ -2353,29 +2428,41 @@ class Keeper:
             self._emit_outcome(msg, name, outcome, extra.get("why"))
         return True
 
+    def _drop_selected(self, msg, name, reason):
+        if not self.log.drop_selected(self.box, msg, name, reason):
+            return False
+        self._emit_outcome(msg, name, "dropped", reason)
+        if _quiet_or_ready_note(msg) and msg["meta"]["what"] == "quiet":
+            self.quiet_since = None
+        return True
+
+    def _batch_mode(self, name, view):
+        terminal = view.terminal(name) or {}
+        formed = self.cfg.operator if name == self.cfg.operator["name"] else self.cfg.members.get(name, {})
+        return delivers_between_turns(terminal.get("status") or {}, formed.get("harness"))
+
     def _deliver(self, view, now):
         operator = self.cfg.operator["name"]
         recipients = dict.fromkeys(name for _, name in self.box.pending())
-        briefed = self.box.briefed()
         for name in recipients:
             if self.stop:
                 return
             if name in self.inflight:
                 continue
             terminal = view.terminal(name)
-            ready = name == operator or (terminal and terminal["address"] in briefed)
-            msg, superseded = head_of(name, self.box, ready)
-            for old in superseded:
-                self._record(old, name, "dropped", why="superseded")
-            if msg is None:
-                continue
+            ready = name == operator or (terminal and terminal["address"] in self.box.briefed())
+            messages, drops = eligible_messages(name, self.box, ready)
+            for old, reason in drops:
+                self._drop_selected(old, name, reason)
             route = view
-            if _quiet_or_ready_note(msg):            # judged and routed by the same fresh view (the operator may move)
-                still, fresh = self._still_true(msg, view, now)
-                route = fresh or view
-            else:
-                still = True
-            action, *detail = decide(name, msg, route, self.box, self.cfg, now, self.op_null_since, still)
+            if not self._batch_mode(name, view):
+                messages = messages[:1]
+            if any(_quiet_or_ready_note(msg) for msg in messages):
+                messages, route = self._fresh_candidates(name, messages, view, now)
+            if not messages:
+                continue
+            msg = messages[0]
+            action, *detail = decide(name, msg, route, self.box, self.cfg, now, self.op_null_since)
             if action == "hold":
                 continue
             if action == "latch":
@@ -2386,7 +2473,7 @@ class Keeper:
                     continue
                 action, detail = "queue", ["gone"]
             if action == "send":
-                self._claim(msg, name, detail[0], detail[1] if len(detail) > 1 else None)
+                self._claim(messages, name, *detail)
                 continue
             why = detail[0]
             outcome = "queued" if action == "queue" else "dropped"
@@ -2394,34 +2481,37 @@ class Keeper:
                 for pending, _ in self.box.pending(name):
                     if self.box.outcome(pending["id"], name)["o"] == "queued":
                         if _quiet_or_ready_note(pending):   # never queued behind another head
-                            self._record(pending, name, "dropped", why="no longer true")
+                            self._drop_selected(pending, name, "no longer true")
                         else:
                             self._record(pending, name, outcome, why=why)
             else:
                 self._record(msg, name, outcome, why=why)
-            if outcome == "dropped" and _quiet_or_ready_note(msg) and msg["meta"]["what"] == "quiet":
-                self.quiet_since = None              # a dropped quiet note: a full grace before the next
 
-    def _claim(self, msg, name, term, cond=None):
-        if self.stop or not self._record(msg, name, "sending", term=term) or self.stop:
+    def _claim(self, messages, name, term, cond=None):
+        count, notice = batch_prefix(messages, name)
+        if self.stop:
             return
-        ident = msg["id"]
-        current = self.box.msgs[ident]
-        wire = pane_message(current, name)
-        self.inflight[name] = ident
+        claimed = self.log.claim_many(self.box, name, messages[:count], term)
+        if not claimed or self.stop:
+            return
+        wire = "\n".join(pane_message(msg, name) for msg in claimed)
+        if notice:
+            wire += "\n" + notice
+        ids = tuple(msg["id"] for msg in claimed)
+        self.inflight[name] = ids
         try:
-            self.spawn(functools.partial(self._send, name, ident, term, wire, cond))
+            self.spawn(functools.partial(self._send, name, ids, term, wire, cond))
         except RuntimeError as error:
-            self.results.put((name, ident, term, HcDown(False, str(error))))
+            self.results.put((name, ids, term, HcDown(False, str(error))))
 
-    def _send(self, name, ident, term, wire, cond=None):
+    def _send(self, name, ids, term, wire, cond=None):
         try:
             if self.stop:
                 raise HcDown(False, "keeper stopped before sending")
             result = self.hc.send(term, wire, cond) if cond else self.hc.send(term, wire)
         except Exception as error:
             result = error
-        self.results.put((name, ident, term, result))
+        self.results.put((name, ids, term, result))
 
     def _drain_results(self):
         pending, self.unsettled = self.unsettled, []
@@ -2434,19 +2524,22 @@ class Keeper:
             if len(item) == 3 and item[0] == "ready":   # (tag, job key, result): never a four-field send
                 self.ready_job, self._ready_done = None, item
                 continue
-            name, ident, term, result = item
-            if self.inflight.get(name) != ident:
+            name, ids, term, result = item
+            if self.inflight.get(name) != ids:
                 continue
             try:
-                self._settle_result(name, ident, term, result)
+                for ident in ids:
+                    self._settle_result(name, ident, term, result)
             except Problem as error:
-                self.unsettled.append((name, ident, term, result))
+                self.unsettled.append(item)
                 self._report("team", f"team.json: {error}")
                 continue
             except (LogDamage, NotStored, OSError) as error:
+                self.unsettled.append(item)
                 self._log_failed(error)
+                continue
             self.inflight.pop(name)
-            self.held.discard((name, ident))
+            self.held.difference_update((name, ident) for ident in ids)
 
     def _unstarted_notes(self, view):
         """keeper.md §5 (#175): a member's newest delivery that hc typed without a turn starting, on a harness that
@@ -2498,7 +2591,8 @@ class Keeper:
 
     def _settle_result(self, name, ident, term, result):
         msg = self.box.msgs.get(ident)
-        if msg is None:
+        current = self.box.outcome(ident, name)
+        if msg is None or current["o"] != "sending" or current.get("term") != term:
             return
         if isinstance(result, dict):
             started = result.get("started")
@@ -3299,7 +3393,7 @@ def model_codex(checker, model, harness):
 
 def argv_codex(m, prompt_file, sess):
     # Developer instructions point Codex to the private file with its full standing instructions.
-    pointer = (f"You are @{m['name']}, the {m['role']} on a team of coding agents. Your standing instructions are in"
+    pointer = (f"You are {m['name']}, the {m['role']} on a team of coding agents. Your standing instructions are in"
                f" {prompt_file}. Read that file before your first task, and again whenever your context was"
                " compacted or you are unsure of the rules.")
     # -C: a resumed session goes back to the directory it was started in, whatever the pane's is. Naming the
@@ -4726,7 +4820,7 @@ def _brief_send_locked(cfg, state, hc, me, names):
     except (LogDamage, OSError) as error:
         stop_with(str(error))
     briefed, roster = box.briefed(), [plan(cfg, n, state) for n in cfg.members]
-    ready_text = (f"Send @{operator} one line saying `ready` with the say command in your standing instructions,"
+    ready_text = (f"Send {operator} one line saying `ready` with the say command in your standing instructions,"
                   " and mention any work you have already picked up, then wait for your task.")
     code, sent = 0, {}
     for name in names:
