@@ -1762,6 +1762,20 @@ def pending_lines(state, operator, now=None):
 
 # ================================================================ keeper delivery
 
+def message_header(msg, recipient):
+    """The same message identity in the recipient's pane and inbox."""
+    note = msg["kind"] == "note"
+    prefix = "[factory note] " if note else ""
+    sender = "" if note else f" | from {msg['from']}"
+    return f"{prefix}[message {msg['id']}{sender} | to {recipient} | sent {msg['at']}]"
+
+
+def pane_message(msg, recipient, lead=()):
+    """Render one envelope without changing the stored body."""
+    wire = "\n".join((message_header(msg, recipient), *lead, msg["text"]))
+    return wire if wire.endswith("\n") else wire + "\n"
+
+
 def head_of(name, box, ready):
     """The next message for a recipient and any older startup briefs it supersedes."""
     pending = [msg for msg, _ in box.pending(name)]
@@ -1889,10 +1903,10 @@ def quiet_text(view, box, cfg, wall_now, quiet_for):
             continue
         state = view.state(name)
         since = record.get("status_ms") if state not in ("gone",) else None
-        line = f"@{name} {state}" + (f" {_age(wall_now - since / 1000)}" if since else "") + "."
+        line = f"{name} {state}" + (f" {_age(wall_now - since / 1000)}" if since else "") + "."
         got, sent = box.last_to(name), box.last_from(name)
-        line += f" Last received #{got['id']} from @{got['from']}." if got else " Last received none."
-        line += (f" Last sent #{sent['id']} to {', '.join('@' + r for r in sent['to'])}." if sent
+        line += f" Last received #{got['id']} from {got['from']}." if got else " Last received none."
+        line += (f" Last sent #{sent['id']} to {', '.join(sent['to'])}." if sent
                  else " Last sent none.")
         lines.append(line)
     lines.append("A member whose last received message is newer than anything it sent may owe a reply.")
@@ -2311,7 +2325,7 @@ class Keeper:
         address = record["address"]
         if view.state(name) == "gone":
             cause, word = end_cause(record)
-            text = f"@{name} {cause} " + (f"while {word}." if word else "(state unknown).")
+            text = f"{name} {cause} " + (f"while {word}." if word else "(state unknown).")
             last = self.box.last_to(name, sender=self.cfg.operator["name"])
             if last:
                 text += f" Its last message from you was #{last['id']}."
@@ -2322,9 +2336,9 @@ class Keeper:
         meta = {"about": name, "term": address, "since": record.get("status_ms")}
         if status["state"] == "blocked":
             kind = status.get("kind") or ""
-            text = f"@{name} is blocked" + (f" ({kind})" if kind else "") + detail + ". It needs an answer in its pane."
+            text = f"{name} is blocked" + (f" ({kind})" if kind else "") + detail + ". It needs an answer in its pane."
             return {"what": "blocked:" + kind, **meta}, text
-        return {"what": "error", **meta}, f"@{name} hit an error{detail}."
+        return {"what": "error", **meta}, f"{name} hit an error{detail}."
 
     def _emit_outcome(self, msg, recipient, outcome, why=None):
         stamp = time.strftime("%H:%M:%S", time.localtime(self.clock.time()))
@@ -2393,10 +2407,7 @@ class Keeper:
             return
         ident = msg["id"]
         current = self.box.msgs[ident]
-        sender = "factory" if current["kind"] == "note" else f"@{current['from']}"
-        wire = f"[from {sender}]\n{current['text']}"
-        if not wire.endswith("\n"):
-            wire += "\n"
+        wire = pane_message(current, name)
         self.inflight[name] = ident
         try:
             self.spawn(functools.partial(self._send, name, ident, term, wire, cond))
@@ -2471,7 +2482,7 @@ class Keeper:
             if TABLE.get(harness or "", {}).get("unstarted") != "note":
                 continue
             label = TABLE[harness].get("label", harness)
-            text = (f"@{name} did not start a turn: message #{ident} was typed into {term}, and {label} can hold a"
+            text = (f"{name} did not start a turn: message #{ident} was typed into {term}, and {label} can hold a"
                     f" large message unsent in its input. Find #{ident} with"
                     f" {factory_command('inbox', '--for', name, 20)} (raise the count until #{ident} appears), and"
                     f" give its sender and exact text to a person, who compares them with the input in {term} and"
@@ -3108,8 +3119,8 @@ def cmd_inbox(args):
     if not rows:
         print(f"no messages for @{name}")
     for msg, outcome in rows:
-        sender = "factory" if msg["kind"] == "note" else f"@{msg['from']}"
-        print(f"[Message {msg['id']} from {sender} at {msg['at']}: {outcome_word(outcome)}]")
+        print(message_header(msg, name))
+        print(f"Outcome: {outcome_word(outcome)}")
         for line in msg["text"].splitlines():
             print(f"    {line}")
 
@@ -3759,10 +3770,6 @@ def await_ready(hc, started, timeout=LAUNCH_TIMEOUT, clock=time, ready=("idle",)
 
 # ================================================================ briefs
 
-def tag(name):
-    return f"[from @{name}]:"
-
-
 def member_prompt(m, operator, cfg):
     """Standing instructions for one member: templates/member-prompt.md, filled in with who it is, its role,
     where it works, and the rules that depend on that."""
@@ -3772,18 +3779,18 @@ def member_prompt(m, operator, cfg):
         rules = [f"- Commit your work on `{m['branch']}` as you go, in small commits with clear messages. That is the"
                  " only branch you commit to. Stage only task files, never `git add -A` or `git add .`;"
                  " harness sandboxes may expose unrelated placeholders. Never push, and never merge into or check out another branch:"
-                 f" @{operator} reviews your branch and merges it. Before a new task, bring your branch up to date"
+                 f" {operator} reviews your branch and merges it. Before a new task, bring your branch up to date"
                  f" with `git merge {cfg.main_branch}`. If a commit fails (for example your sandbox blocks git),"
-                 f" tell @{operator} or the teammate concerned and agree who commits it for you."]
+                 f" tell {operator} or the teammate concerned and agree who commits it for you."]
     else:
         where = f"You work in `{cfg.root}`, the checkout you share with every teammate who has no worktree of their own."
         rules = ["- Do not stage files. Never run `git commit`, `git merge` or `git push`."
-                 f" @{operator} stages only task files and commits."]
+                 f" {operator} stages only task files and commits."]
     if m["readonly"]:
         rules.append("- You are read-only: do not edit the project's files. You may read anything, build and run"
-                     f" tests. Write only scratch files outside the repo, or a document @{operator} asks you for.")
+                     f" tests. Write only scratch files outside the repo, or a document {operator} asks you for.")
     text = (SKILL / "templates/member-prompt.md").read_text()
-    for key, value in {"role_rules": cfg.roles[m["role"]][1], "name": m["name"], "role": m["role"], "operator": f"@{operator}",
+    for key, value in {"role_rules": cfg.roles[m["role"]][1], "name": m["name"], "role": m["role"], "operator": operator,
                        "draft_dir": str(m["message_dir"] or f"<state>/messages/{m['name']}"),
                        "draft": (shlex.quote(str(m["message_dir"])) if m["message_dir"]
                                  else f"<state>/messages/{m['name']}") + "/FILENAME",
@@ -3799,19 +3806,19 @@ def render_team_brief(cfg, members, operator, closing=None):
     """The team brief as sent: a roster built from factory.toml now, then FACTORY.md, then the names."""
     L = cfg.operator
     trees = any(m["branch"] for m in members)
-    out = [f"# Team brief (from @{operator})", "",
+    out = ["# Team brief", "",
            f"We are a team of {len(members) + 1} agents, each in its own pane, working on the repo"
            f" `{cfg.root}`. This brief lives in `{BRIEF}` at its root.", "",
            "## Roles", "",
            "| Name | Agent | Role |" + (" Works in |" if trees else ""), "|---|---|---|" + ("---|" if trees else "")]
     operator_agent = ", ".join(x for x in (TABLE.get(L.get("harness"), {}).get("label", L.get("harness")),
                                        L.get("model"), L.get("thinking")) if x)
-    out.append(f"| **@{operator}** | {operator_agent} | {L.get('notes') or 'Operator.'} |"
+    out.append(f"| **{operator}** | {operator_agent} | {L.get('notes') or 'Operator.'} |"
                + (" the main checkout |" if trees else ""))
     for m in members:
         meta, _ = cfg.roles[m["role"]]
         where = f" branch `{m['branch']}` in `{m['dir']}` |" if m["branch"] else " the main checkout |"
-        out.append(f"| **@{m['name']}** | {TABLE[m['harness']]['label']}, {m['model']}, {m['thinking']}"
+        out.append(f"| **{m['name']}** | {TABLE[m['harness']]['label']}, {m['model']}, {m['thinking']}"
                    f" | {m.get('notes') or meta['description']} |" + (where if trees else ""))
     if cfg.body:  # FACTORY.md without its own title and its notes to whoever edits it
         out += ["", re.sub(r"\A# .*\n+", "", re.sub(r"<!--.*?-->\n?", "", cfg.body, flags=re.S)).strip()]
@@ -3823,7 +3830,7 @@ def render_team_brief(cfg, members, operator, closing=None):
     names = ", ".join("`" + m["name"] + "`" for m in members)
     messaging = " Use the send command in your standing instructions to message one or more teammates."
     out += ["", "## Talking to each other", "",
-            f"Everyone has an @name, which is also their pane's title: {names}, and `{operator}` for the operator."
+            f"Each teammate's name is also their pane's title: {names}, and `{operator}` for the operator."
             + messaging,
             "", closing or "That is the whole team brief. No reply needed."]
     return "\n".join(out) + "\n"
@@ -3835,7 +3842,7 @@ def message_for(cfg, m, members, operator, closing=None):
     brief = render_team_brief(cfg, members, operator, closing)
     if TABLE[m["harness"]]["prompt"] == "file":
         return brief
-    return f"{tag(operator)} Your standing instructions, then the team brief.\n\n{member_prompt(m, operator, cfg)}\n{brief}"
+    return f"Your standing instructions, then the team brief.\n\n{member_prompt(m, operator, cfg)}\n{brief}"
 
 
 # ================================================================ worktrees
@@ -4015,12 +4022,12 @@ def stop_with(reason, code=2):
 
 def closings(operator):
     """The brief's last line: (ready, pickup, new conversation) (functional_spec.md §§6.4, 9.4)."""
-    ready = (f"Send @{operator} one line saying `ready` with the say command in your standing instructions,"
+    ready = (f"Send {operator} one line saying `ready` with the say command in your standing instructions,"
              " then wait for your task.")
     pickup = ("We are picking up where we left off. Check the tracker the brief above names, then send"
-              f" @{operator} a new one-line pickup report for this launch, even if you sent one before."
+              f" {operator} a new one-line pickup report for this launch, even if you sent one before."
               " Say what you were doing and what you will do next. Send it with the"
-              f" say command in your standing instructions. A reply in your own pane does not reach @{operator}.")
+              f" say command in your standing instructions. A reply in your own pane does not reach {operator}.")
     return ready, pickup, "You are starting in a new session and know nothing of the work so far. " + ready
 
 
@@ -4405,7 +4412,7 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
               and view.terminal(n) is None and view.finished(n) is None]
     others = [n for n in was_live if n not in starts]
     if joined and others:
-        news = "; ".join(f"@{m['name']} ({m['role']}, {TABLE[m['harness']]['label']} {m['model']})" for m in joined)
+        news = "; ".join(f"{m['name']} ({m['role']}, {TABLE[m['harness']]['label']} {m['model']})" for m in joined)
         try:
             log.add(operator, others, f"Joined the team: {news}. No reply needed.")
         except (LogDamage, NotStored, OSError) as error:

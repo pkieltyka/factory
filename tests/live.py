@@ -3109,7 +3109,7 @@ def _operator_commands(run, team, harness, peer):
     to_operator = sorted({ident for (ident, to) in box.outcomes if to == "operator"}) if box else []
     full = {name: team.adapter.alone_output(commands[name], [c for n, c in commands.items() if n != name], prompt)
             for name in ("status", "inbox")}
-    listed = sorted({int(n) for n in re.findall(r"\[Message (\d+) ", full["inbox"] or "")})
+    listed = sorted({int(n) for n in re.findall(r"\[message (\d+) ", full["inbox"] or "")})
     inbox_ok = bool(full["inbox"]) and set(listed) <= set(to_operator) and (
         bool(listed) or "no messages for @operator" in full["inbox"])
     observed_in = "Factory's log and each command's own tool result in the operator's transcript"
@@ -3120,9 +3120,9 @@ def _operator_commands(run, team, harness, peer):
         outs = opencode_outputs(team.work)
         full = {"status": next((o for o in reversed(outs) if o.startswith("factory ") and "Member" in o
                                 and f"({pathlib.Path(team.script).resolve()}), hc " in o.splitlines()[0]), None),
-                "inbox": next((o for o in reversed(outs) if o.startswith("[Message ")
+                "inbox": next((o for o in reversed(outs) if o.startswith(("[message ", "[factory note] [message "))
                                or o.strip() == "no messages for @operator"), None)}
-        listed = sorted({int(n) for n in re.findall(r"\[Message (\d+) ", full["inbox"] or "")})
+        listed = sorted({int(n) for n in re.findall(r"\[message (\d+) ", full["inbox"] or "")})
         inbox_ok = bool(full["inbox"]) and set(listed) <= set(to_operator) and (
             bool(listed) or "no messages for @operator" in full["inbox"])
         outputs_only, observed_in = True, "outputs only: OpenCode's shell output files, not paired with their commands"
@@ -4308,7 +4308,7 @@ def case_6(run, role, harness, adapter_class):
 
         def switch():
             """The owner starts a new conversation natively, typing the harness's command through rodeo (a say
-            would arrive as "[from @operator] /new", which no harness reads as a command)."""
+            would arrive with a Factory message header before /new, which no harness reads as a command)."""
             view = _rodeo(team, ["operator", "team"] if role == "operator" else ["team", "@lead-dev"])
             view.keys("ctrl+b")
             time.sleep(0.2)

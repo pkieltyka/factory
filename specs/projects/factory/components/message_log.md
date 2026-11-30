@@ -229,7 +229,8 @@ A file is **managed** when its parent directory is exactly `<state>/messages/<se
 `inbox [N] [--for NAME]` reads the whole log and prints the last N committed messages whose `to` contains the name, oldest first:
 
 ```
-[Message 42 from @lead-dev at 2026-11-26T17:00:00Z: delivered]
+[message 42 | from lead-dev | to operator | sent 2026-11-26T17:00:00Z]
+Outcome: delivered
     status: done …
 ```
 
