@@ -911,3 +911,5 @@ Claude Code and Codex may record per-directory trust for each QA scratch project
 | codex | `~/.codex/config.toml` | `/tmp/factory-qa-p0-round.wUdv4D/06e/scratch/factory-qa-_h96xncl/repo` |
 | claude | `~/.claude.json` | `/tmp/factory-qa-p0-round.wUdv4D/07g/scratch/factory-qa-s_4beyeq/repo` |
 | codex | `~/.codex/config.toml` | `/tmp/factory-qa-p0-round.wUdv4D/07g/scratch/factory-qa-s_4beyeq/repo` |
+| claude | `~/.claude.json` | `/tmp/factory-qa-p0-round.wUdv4D/08g/scratch/factory-qa-fu4iznjz/repo` |
+| codex | `~/.codex/config.toml` | `/tmp/factory-qa-p0-round.wUdv4D/08g/scratch/factory-qa-fu4iznjz/repo` |
