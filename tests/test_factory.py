@@ -6087,8 +6087,8 @@ class CancelTests(TeamCase):
         jobs, self.jobs[:] = list(self.jobs), []
         set_held = factory.set_held
 
-        def land_after(state, names, on, guard=None):
-            held = set_held(state, names, on, guard)
+        def land_after(state, names, on, guard=None, **kwargs):
+            held = set_held(state, names, on, guard, **kwargs)
             for job in jobs:                                         # delivered before cancel reads the box again
                 job()
             self.keeper.tick()
@@ -6145,8 +6145,8 @@ class CancelTests(TeamCase):
         self.fake.set_status(self.term, "working", app="claude-code")
         set_held = factory.set_held
 
-        def idle_after(state, names, on, guard=None):
-            held = set_held(state, names, on, guard)
+        def idle_after(state, names, on, guard=None, **kwargs):
+            held = set_held(state, names, on, guard, **kwargs)
             self.fake.set_status(self.term, "idle", app="claude-code")
             return held
 
