@@ -9245,7 +9245,7 @@ class QualifyFrameworkTests(unittest.TestCase):
 
     def test_bad_choices_are_refused_before_any_core(self):
         with patch.object(live, "Core", side_effect=AssertionError("no core may start")):
-            for args, why in ((("vim", "operator", None), "is not one of"), (("codex", None, [15]), "1 to 11"),
+            for args, why in ((("vim", "operator", None), "is not one of"), (("codex", None, [15]), "1 to 14"),
                               (("cross", "member", None), "no --role")):
                 with self.subTest(args=args), self.assertRaisesRegex(ValueError, why):
                     live.qualify(*args)
