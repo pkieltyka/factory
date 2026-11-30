@@ -6145,8 +6145,8 @@ class CancelTests(TeamCase):
     def test_cancel_of_a_member_with_no_status_yet_says_so(self):
         set_held = factory.set_held
 
-        def no_status_after(state, names, on, guard=None):       # it reports no status when cancel reads it
-            held = set_held(state, names, on, guard)
+        def no_status_after(state, names, on, guard=None, **kwargs):  # it reports no status when cancel reads it
+            held = set_held(state, names, on, guard, **kwargs)
             self.fake.set_status(self.term, None)
             return held
 
