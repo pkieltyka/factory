@@ -2861,7 +2861,9 @@ def require_current_keeper(cfg, state, hc, view):
     except (Problem, HcDown, HcError, OSError, LogDamage) as error:
         raise Problem(f"the keeper could not be checked ({error})", retry) from error
     if term is not None and (beat is None or beat[2] != term or beat[1] != VERSION):
-        raise Problem(f"the keeper still runs Factory {beat[1] if beat else 'of an unknown version'}", retry)
+        if beat is None or beat[2] != term:
+            raise Problem("the keeper is starting, or its version is not known yet", retry)
+        raise Problem(f"the keeper still runs Factory {beat[1]}", retry)
 
 
 # ================================================================ layout (launch_layout.md §5)

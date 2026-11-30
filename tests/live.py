@@ -5662,6 +5662,24 @@ def _held_member(team, view, member, harness):
     return "blocked", answer
 
 
+def _saw_lines(team, view, terminal, harness, lines, marker):
+    """Consecutive lines of one input: exact in a submitted input, else adjacent on a screen once whitespace and
+    box-drawing borders are removed (a TUI such as OpenCode frames and wraps its input). -> (how seen or None, the
+    screen text around the last line, for the record)."""
+    joined = "\n".join(lines)
+    exact = sum(joined in s for s in _session_inputs(team, harness, marker))
+    if exact:
+        return {"source": "submitted input", "count": exact}, None
+    flat = lambda text: re.sub(r"[\s\u2500-\u257f|]", "", text)
+    near = None
+    for name, text in (("rodeo", view.screen()), ("hc read", _read_pane(team, terminal, 160))):
+        if flat(joined) in flat(text) and marker in text:
+            return {"source": name, "count": flat(text).count(flat(joined))}, None
+        at = text.find(lines[-1])
+        near = near or (text[max(0, at - 400):at + 200] if at >= 0 else None)
+    return None, near
+
+
 def _said(team, *args):
     code, out = team.call("say", *args, timeout=60)
     found = _say_id(out)
@@ -5705,15 +5723,15 @@ def _replace_delivered(team, view, log, module, member, run, role, harness):
     team.until(lambda: team.state(member) in READY, 300)
     time.sleep(10)
     header = module.message_header(log.read_box()[1].msgs[new], "lead-dev")
-    lead = f"{header}\nThis replaces message {old}."     # directly under message B's own header
-    seen = _saw_envelope(team, view, member, harness, lead, new_tok)
+    lead = f"This replaces message {old}."                # directly under message B's own header
+    seen, screen = _saw_lines(team, view, member, harness, [header, lead], new_tok)
     lines = _lines(receipt)
     line = f"message {old} for @lead-dev: already delivered; message {new} tells @lead-dev it replaces it"
     ok = (line in out and bool(seen) and lines.count(old_tok) == 1 and lines.count(new_tok) == 1
           and _outcome(log, new, "lead-dev")[0] == "delivered")
     run.row(11, "replace-delivered", role, harness, "pass" if ok else "fail",
             "a replacement for a delivered copy starts with the lead line under its header and is acted on",
-            proof={"old": old, "new": new, "say_line": line in out, "lead_seen": seen,
+            proof={"old": old, "new": new, "say_line": line in out, "lead_seen": seen, "screen_near_lead": screen,
                    "receipt": [t for t in lines if t in (old_tok, new_tok)]},
             reason=None if ok else "the lead line was not seen under the header, or the replacement was not acted on")
 
