@@ -778,6 +778,7 @@ class Box:
         self.msgs: dict[int, dict] = {}     # committed messages; text dropped once every recipient is final
         self.outcomes: dict[tuple[int, str], dict] = {}
         self.replies: dict[tuple[int, str], int] = {}  # (request ID, responder) -> latest committed linked answer
+        self.answer_requests: dict[int, set[int]] = {}  # answer ID -> requests it answers, including corrections
         self.uncommitted = 0
         self.highest = 0                    # highest msg id seen, committed or not
         self._open = None                   # the msg record just read, waiting for its ok
@@ -833,16 +834,24 @@ class Box:
                 return f"commit record for {ident} does not follow its message"
             self.uncommitted -= 1
             msg = self.msgs[ident] = dict(opened)
+            requests = set()
             for old in msg.get("replaces", ()):
                 target = self.msgs.get(old)   # not an earlier committed message: ignored, never damage
                 if target is not None and old < ident and target.get("kind") == "say":
                     for r in target["to"]:
                         if r in msg["to"]:
                             self.replaced[(old, r)] = ident
+                    if target["from"] == msg["from"]:
+                        requests.update(q for q in self.answer_requests.get(old, ())
+                                        if self.msgs[q]["from"] in msg["to"])
             for earlier in msg.get("reply_to", ()):
                 prior = self.msgs.get(earlier) if earlier < ident else None
                 if prior and prior.get("needs_reply") and not _reply_link_problem(
                         prior, earlier, msg["from"], msg["to"]):
+                    requests.add(earlier)
+            if requests:
+                self.answer_requests[ident] = requests
+                for earlier in requests:
                     self.replies[earlier, msg["from"]] = ident
             return None
         if ident not in self.msgs:

@@ -211,7 +211,7 @@ Sentence proposed for spec §8.6: "If the disk reports an error after an entry i
 
 ### Derived facts
 
-A committed `say` may carry `needs_reply: true`, `no_wake: true` or `reply_to`, a list of distinct positive IDs. Absent keys preserve existing records. `no_wake` excludes the other keys and `replaces`. Rebuild the latest linked answer per (request ID, responder) only from committed messages with valid earlier links and matching participants. This is independent of the answer's transport outcome. Explicit waivers live in `team.json` under `reply_waived`; no outcome writes erase or re-open a waiver. Use the recipient's replacement, drop and waiver facts before reporting an outstanding request.
+A committed `say` may carry `needs_reply: true`, `no_wake: true` or `reply_to`, a list of distinct positive IDs. Absent keys preserve existing records. `no_wake` excludes the other keys and `replaces`. Rebuild the latest linked answer per (request ID, responder) only from committed messages with valid earlier links and matching participants. A committed replacement by the same responder inherits that answer's links for requesters who receive the correction. Show the latest applicable answer regardless of its transport outcome. Explicit waivers live in `team.json` under `reply_waived`; no outcome writes erase or re-open a waiver. Use the recipient's replacement, drop and waiver facts before reporting an outstanding request.
 
 Computed by `Box` from committed records only, so a crash between two steps of the keeper cannot leave them wrong:
 

@@ -2044,6 +2044,19 @@ class ReplyIntentTests(TeamCase):
         self.assertIn("include operator", err)
         self.assertEqual(self.log.path.read_bytes(), before)
 
+    def test_reply_status_shows_a_queued_correction_to_a_delivered_answer(self):
+        question, _ = self.send(self.operator, "reviewer", "please reply", "--needs-reply")
+        answer, _ = self.send(self.reviewer, "operator", "--file", self.draft("answer"), "--reply-to", str(question))
+        self.assertEqual(self.outcome(answer, "operator")["o"], "delivered")
+        self.fake.set_status(self.operator, "working", app="codex")
+        correction, _ = self.send(self.reviewer, "operator", "--file", self.draft("correction"),
+                                  "--replaces", str(answer))
+        for argv in (("status",), ("inbox", "--for", "reviewer")):
+            code, out, err = self.cmd(self.operator, *argv)
+            self.assertEqual(code, 0, err)
+            self.assertIn(f"reviewer answered #{question} in #{correction}. To operator: queued", out)
+            self.assertNotIn(f"reviewer answered #{question} in #{answer}", out)
+
     def test_answer_can_link_unflagged_say_and_ask_a_new_question(self):
         question, _ = self.send(self.operator, "lead-dev", "question", "--needs-reply")
         context, _ = self.send(self.operator, "lead-dev", "unflagged context")
@@ -6924,6 +6937,18 @@ class LogTests(unittest.TestCase):
         self.write_raw({"t": "msg", "id": 200, "at": "2026-11-28T23:59:59Z", "kind": "say",
                         "from": "pm", "to": ["operator"], "text": "uncommitted reply", "reply_to": [question]})
         self.assertEqual(self.box().replies, {(question, "reviewer"): answer})
+
+    def test_reply_replay_follows_correction_chains_only_for_matching_participants(self):
+        op_question = self.log.add("operator", ["reviewer"], "question one", needs_reply=True)[0]
+        pm_question = self.log.add("pm", ["reviewer"], "question two", needs_reply=True)[0]
+        answer = self.log.add("reviewer", ["operator", "pm"], "initial answer", reply_to=[op_question, pm_question])[0]
+        op_answer = self.log.add("reviewer", ["operator"], "separate answer", reply_to=[op_question])[0]
+        correction = self.log.add("reviewer", ["operator"], "correction of initial answer", replaces=[answer])[0]
+        last = self.log.add("reviewer", ["operator", "pm"], "follow-up correction", replaces=[correction])[0]
+        self.log.add("operator", ["pm"], "someone else's correction", replaces=[answer])
+        self.log.add("reviewer", ["pm"], "unrelated to operator", replaces=[op_answer])
+        self.assertEqual(self.box().replies, {(op_question, "reviewer"): last, (pm_question, "reviewer"): answer})
+        self.assertNotIn("reply_to", self.box().msgs[last])
 
     def test_first_id_is_one_and_ids_increase_across_reopen(self):
         self.assertEqual(self.log.add("lead-dev", ["operator"], "one")[0], 1)
