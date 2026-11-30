@@ -1657,7 +1657,13 @@ def _validate_team(team):
         raise ValueError("expected held to map member names to UTC times")
 
 
+class TeamUnreadable(Problem):
+    """team.json exists but reading it failed (an I/O error): no proof of damage, so nothing may rebuild it."""
+
+
 def _read_team_file(state, directory):
+    """team.json, {} when it is missing; TeamUnreadable for a read error, Problem for content that is not a valid
+    team.json (it does not parse, or fails _validate_team)."""
     if directory is None:
         return {}
     try:
@@ -1666,10 +1672,14 @@ def _read_team_file(state, directory):
         except FileNotFoundError:
             return {}
         with os.fdopen(fd, "rb") as stream:
-            team = json.load(stream)
+            raw = stream.read()
+    except OSError as error:
+        raise TeamUnreadable(f"{state}/team.json cannot be read: {error}", f"run {factory_command('up')}") from error
+    try:
+        team = json.loads(raw)
         _validate_team(team)
         return team
-    except (OSError, ValueError) as error:
+    except ValueError as error:
         raise Problem(f"{state}/team.json cannot be read: {error}", f"run {factory_command('up')}") from error
 
 
@@ -1700,18 +1710,25 @@ def _write_team_file(directory, team):
         raise
 
 
-def update_team(state, reset=False, **changes):
-    """reset: rebuild an unreadable team.json. It is read once more under this write lock first, and kept (its
-    holds included) when it reads now: an earlier failure may have been transient (architect-2 on #244)."""
+def update_team(state, reset=False, lost=None, **changes):
+    """reset: rebuild an unreadable team.json. It is read once more under this write lock and rebuilt only when it is
+    missing or its content is not a valid team.json; a read error on a file that exists proves no damage, so it is
+    raised (TeamUnreadable) and nothing is written (plan B §5.4, a transient failure never drops a hold). lost: when
+    given, gets "missing" or "malformed" for what this locked decision found."""
     log = open_log(state)
     with log.locked(exclusive=True) as directory:
         if reset:
             try:
                 current = _read_team_file(log.state, directory)
+            except TeamUnreadable:
+                raise
             except Problem:
-                current = {}
+                current = None
         else:
             current = _read_team_file(log.state, directory)
+        if lost is not None and not current:
+            lost.append("missing" if current == {} else "malformed")
+        current = current or {}
         team = {"v": 1, **current, **changes}
         _write_team_file(directory, team)
         return team
@@ -4647,7 +4664,7 @@ def _cancel(cfg, hc, team, state, name, args):
     try:
         record = hc.get(term)                        # after the hold: what decides the press (plan §5.3 step 3)
     except (HcError, HcDown) as error:
-        record = {"status": None, "turn": None}
+        record = {"status": None, "turn": None, "unread": True}
         lines.append(f"@{name}'s terminal could not be read ({error}); Factory pressed nothing")
     status = record.get("status") or {}
     state_word, turn = status.get("state"), record.get("turn")
@@ -4680,8 +4697,10 @@ def _cancel(cfg, hc, team, state, name, args):
             lines.append(f"@{name}: could not confirm its turn ended ({outcome})")
     elif state_word == "blocked":
         lines.append(f"@{name}: is blocked on a dialog; Factory pressed nothing. Answer or dismiss it in its pane")
-    elif record.get("status") is not None or state_word is not None:
+    elif state_word is not None:
         lines.append(f"@{name}: was not working")
+    elif not record.get("unread"):
+        lines.append(f"@{name}: its state is not known yet; Factory pressed nothing")
     sent = False
     try:
         ident, offset, _ = log.add(operator, [name], cancel_text(operator, reason, reached), kind="say",
@@ -5053,11 +5072,15 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
     if current is None:                              # once more: one failed read must not erase a hold (#244)
         with contextlib.suppress(Problem):
             current = read_team(state)
-    rebuilt = current is None
-    lost = (rebuilt or not current) and bool(box.msgs)   # missing or malformed, though a team used this log
-    current = update_team(state, reset=rebuilt, **facts)
-    if lost and "held" not in current:               # the operator's §9.6 exception: resume, but say so
-        how = "could not be read and was rebuilt" if rebuilt else "was missing and was written again"
+    lost = []
+    try:
+        current = update_team(state, reset=current is None, lost=lost, **facts)
+    except TeamUnreadable as error:                  # a read error proves no damage: leave the file as it is
+        print(f"{state}/team.json could not be read ({error.__cause__ or error}); it was left as it is and no member"
+              f" was started. Run {factory_command('up')} again", file=sys.stderr)
+        sys.exit(3)
+    if lost and box.msgs:                            # the operator's §9.6 exception: resume, but say so
+        how = "could not be read and was rebuilt" if lost[0] == "malformed" else "was missing and was written again"
         print(f"warning: {state}/team.json {how}, so Factory cannot vouch that"
               f" {', '.join('@' + n for n in cfg.members)} {'is' if len(cfg.members) == 1 else 'are'} not held after"
               f" a cancel: any hold is gone and their waiting messages will be delivered. Check"

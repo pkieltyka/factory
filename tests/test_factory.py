@@ -5683,6 +5683,47 @@ class CancelTests(TeamCase):
         self.assertEqual(self.outcome(flying)["o"], "delivered")
         self.assertIn(f"being delivered when the hold began, they may still arrive: #{flying}", out)
 
+    def test_up_stops_on_a_read_error_and_keeps_the_hold(self):
+        """architect-2 at 895d135: EAGAIN on every read of a valid team.json is no proof of damage."""
+        waiting = self.log.add("pm", ["lead-dev"], "for later")[0]
+        self.fake.set_status(self.term, "working", app="codex")
+        self.deliver()
+        self.assertEqual(self.cmd(self.operator, "down", "lead-dev", "--cancel")[0], 0)
+        before = (self.state_dir / "team.json").read_bytes()
+        opened = factory.private_open
+
+        def eagain(name, flags, *args, **kwargs):
+            if name == "team.json" and not flags & (os.O_WRONLY | os.O_RDWR):
+                raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+            return opened(name, flags, *args, **kwargs)
+
+        with patch.object(factory, "private_open", eagain):
+            code, out, err = self.cmd(self.operator, "up", "lead-dev")
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("team.json could not be read ([Errno 11] Resource temporarily unavailable); it was left as it"
+                      " is and no member was started. Run " + CMD("up") + " again", err)
+        self.assertEqual((self.state_dir / "team.json").read_bytes(), before)
+        self.assertEqual(self.member_terms(), {})
+        self.assertEqual(self.outcome(waiting)["o"], "queued")        # the queue is untouched
+        code, out, err = self.cmd(self.operator, "up", "lead-dev")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("lead-dev", self.held())                        # the fault cleared: the hold is kept
+        self.assertNotIn("cannot vouch", err)
+
+    def test_cancel_of_a_member_with_no_status_yet_says_so(self):
+        set_held = factory.set_held
+
+        def no_status_after(state, names, on, guard=None):       # it reports no status when cancel reads it
+            held = set_held(state, names, on, guard)
+            self.fake.set_status(self.term, None)
+            return held
+
+        with patch.object(factory, "set_held", no_status_after):
+            code, out, err = self.cmd(self.operator, "cancel", "lead-dev")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("@lead-dev: its state is not known yet; Factory pressed nothing", out)
+        self.assertEqual(self.interrupts(), [])
+
     def test_cancel_reads_the_terminal_after_the_hold(self):
         """architect-2 at 5acf7b5: a member that went idle during preflight is not pressed."""
         self.fake.set_status(self.term, "working", app="claude-code")
