@@ -267,6 +267,7 @@ As in v1: when the operator comes back to unfinished work, it first reconciles t
 - The keeper tells the operator once per hold when a held member has sat idle with messages waiting, whether or not the rest of the team is quiet; `status` shows each held member, since when and how many wait.
 - `release` ends the hold and delivers the waiting messages in order; `--drop-queued` lists each, drops exactly those and then releases. A stopped member stays held if more arrived, and plain `release` of a stopped member is refused, since its queue would be dropped.
 - Factory undoes nothing: the operator checks the worktree and any command still running.
+- The one exception (the operator's decision): a hold does not survive the real loss of `team.json`. One failed read never drops it, because `up` reads the file again under its write lock; but when the file is malformed, or missing from a state whose log already has messages, `up` rebuilds it and resumes as usual. It then warns that it cannot vouch that the named members are not held, and to check `status` and their inboxes before assigning work. No member is held automatically.
 
 ### 9.7 Workflow carried over from v1
 

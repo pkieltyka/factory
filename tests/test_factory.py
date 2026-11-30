@@ -2594,6 +2594,37 @@ class HoldTests(TeamCase):
         self.deliver()
         self.assertEqual(self.held_notes(), [])                       # still working
 
+    def test_held_gone_member_with_a_pending_notice_is_not_rewritten_every_tick(self):
+        """architect at 5acf7b5: gone or not ready, the queue loop must leave a held member's ordinary copies held."""
+        term = self.member()
+        self.hold("lead-dev")
+        ordinary = [self.add("lead-dev", t) for t in ("one", "two")]
+        self.deliver()
+        self.fake.finish(term)                                       # gone, not stopped by down
+        self.notice()
+        self.deliver()
+        before = len(self.log.read()[0])
+        for _ in range(5):
+            self.deliver()
+        self.assertEqual(len(self.log.read()[0]), before)
+        self.assertTrue(all(self.outcome(i)["why"] == "held" for i in ordinary))
+
+    def test_claim_and_stop_drop_do_nothing_without_team_json(self):
+        """architect-2 at 5acf7b5: a missing team.json is an unknown hold, never "nobody held"."""
+        self.member()
+        ordinary = self.add("lead-dev", "ordinary")
+        box = self.log.read_box()[1]
+        selected = [box.msgs[ordinary]]
+        team_file = self.state_dir / "team.json"
+        saved = team_file.read_bytes()
+        team_file.unlink()
+        try:
+            self.assertEqual(self.log.claim_many(box, "lead-dev", selected, "t1"), ())
+            self.assertEqual(self.log.drop_queued(box, ["lead-dev"], keep_held=True), [])
+        finally:
+            team_file.write_bytes(saved)
+        self.assertEqual(self.outcome(ordinary)["o"], "queued")
+
     def test_say_to_held_member_reports_held(self):
         self.member()
         self.hold("lead-dev")
@@ -5334,7 +5365,8 @@ class CancelTests(TeamCase):
             self.fake.on_run(name, status="idle")
         self.beat = (1, factory.VERSION, "keeper", 0.0)
         self.enterContext(patch.object(factory, "read_beat", lambda state: self.beat))
-        self.assertEqual(self.cmd(self.operator, "up", "lead-dev")[0], 0)
+        code, _, self.first_up_err = self.cmd(self.operator, "up", "lead-dev")
+        self.assertEqual(code, 0)
         self.term = self.member_terms()["lead-dev"]
 
     def held(self):
@@ -5553,6 +5585,119 @@ class CancelTests(TeamCase):
         self.deliver()
         self.assertEqual(self.outcome(listed)["why"], "dropped by @operator")
         self.assertEqual(self.outcome(late[0])["o"], "delivered")    # not listed, not dropped
+
+    def test_release_drop_queued_of_stopped_member_keeps_hold_for_a_late_or_flying_copy(self):
+        """lead-dev at 5acf7b5: between the final read and clearing the hold, a refused claim comes back as queued
+        (held); clearing would let M1 drop it unseen. Judged under the lock that clears the hold."""
+        flying = self.log.add("pm", ["lead-dev"], "claimed before the stop")[0]
+        self.keeper.tick()
+        self.assertEqual(self.outcome(flying)["o"], "sending")
+        self.jobs.clear()
+        self.assertEqual(self.cmd(self.operator, "down", "lead-dev", "--cancel")[0], 0)
+        code, out, _ = self.cmd(self.operator, "release", "lead-dev", "--drop-queued")
+        self.assertEqual(code, 1)                                     # still being delivered
+        self.assertIn(f"@lead-dev stays held: #{flying} is still being delivered.", out)
+        set_held = factory.set_held
+
+        def refusal_first(state, names, on, guard=None):
+            if not on:                                                # the refusal settles just before the clear
+                self.keeper.results.put(("lead-dev", (flying,), self.term, factory.HcError("finished", "gone")))
+                self.keeper.tick()
+            return set_held(state, names, on, guard)
+
+        with patch.object(factory, "set_held", refusal_first):
+            code, out, _ = self.cmd(self.operator, "release", "lead-dev", "--drop-queued")
+        self.assertEqual(code, 1)
+        self.assertIn(f"@lead-dev stays held: 1 more messages are waiting (#{flying}).", out)
+        self.assertEqual(self.outcome(flying), {**self.outcome(flying), "o": "queued", "why": "held"})
+        self.assertIn("lead-dev", self.held())
+        self.deliver()
+        self.assertEqual(self.outcome(flying)["why"], "held")         # not dropped as stopped by down
+        code, out, _ = self.cmd(self.operator, "release", "lead-dev", "--drop-queued")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.outcome(flying)["why"], "dropped by @operator")
+        self.assertEqual(self.held(), {})
+
+    def test_down_cancel_that_stops_nobody_says_the_member_is_held(self):
+        with patch.object(factory, "sessions_writable", return_value="No space left on device"):
+            code, out, _ = self.cmd(self.operator, "down", "lead-dev", "--cancel")
+        self.assertEqual(code, 1)
+        self.assertIn(f"@lead-dev was not stopped and is held: {CMD('release', 'lead-dev')}", out)
+        self.assertIn("lead-dev", self.held())
+
+    def test_failed_resume_of_held_member_falls_back_to_cancelled_fresh(self):
+        factory.record_session(self.cfg, self.state_dir, "lead-dev", self.term, {"CODEX_THREAD_ID": "thread-a"})
+        self.assertEqual(self.cmd(self.operator, "down", "lead-dev", "--cancel")[0], 0)
+        results = iter([{"lead-dev": "exited (code 1): no such session"}, {"lead-dev": None}])
+        with patch.object(factory, "await_ready", lambda *args, **kwargs: next(results)):
+            code, out, err = self.cmd(self.operator, "up", "lead-dev")
+        self.assertEqual(code, 0, out + "\n---\n" + err)
+        self.assertIn("its saved conversation could not be resumed (exited (code 1): no such session); starting fresh",
+                      out)
+        brief = self.fake.sent(self.member_terms()["lead-dev"])[0]
+        self.assertIn(factory.cancel_closings("operator")[1], brief)
+        self.assertIn("lead-dev", self.held())
+
+    def test_up_keeps_a_hold_after_one_failed_read_and_warns_when_rebuilt(self):
+        self.assertEqual(self.cmd(self.operator, "down", "lead-dev", "--cancel")[0], 0)
+        read, failures = factory.read_team, [1]
+
+        def flaky(state):
+            if failures:
+                failures.pop()
+                raise factory.Problem("team.json cannot be read: transient", "x")
+            return read(state)
+
+        with patch.object(factory, "read_team", flaky):
+            code, out, err = self.cmd(self.operator, "up", "lead-dev")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("lead-dev", self.held())                        # kept: read again under the write lock
+        self.assertNotIn("was rebuilt", err)
+        self.assertNotIn("cannot vouch", self.first_up_err)           # a first up, with no log yet, says nothing
+        for damage, how in ((lambda path: path.write_text("{not json"), "could not be read and was rebuilt"),
+                            (lambda path: path.unlink(), "was missing and was written again")):
+            with self.subTest(how=how):
+                self.assertEqual(self.cmd(self.operator, "down", "lead-dev", "--cancel")[0], 0)
+                damage(self.state_dir / "team.json")
+                code, out, err = self.cmd(self.operator, "up", "lead-dev")
+                self.assertIn(f"team.json {how}, so Factory cannot vouch that @lead-dev", err)
+                self.assertIn("Check " + CMD("status"), err)
+                self.assertEqual(self.held(), {})                     # the documented exception: no auto-hold
+
+    def test_cancel_names_a_copy_claimed_before_the_hold_that_lands_before_its_read(self):
+        """architect-2 at 5acf7b5: in flight is captured under the hold's own lock."""
+        flying = self.log.add("pm", ["lead-dev"], "claimed")[0]
+        self.keeper.tick()
+        jobs, self.jobs[:] = list(self.jobs), []
+        set_held = factory.set_held
+
+        def land_after(state, names, on, guard=None):
+            held = set_held(state, names, on, guard)
+            for job in jobs:                                         # delivered before cancel reads the box again
+                job()
+            self.keeper.tick()
+            return held
+
+        with patch.object(factory, "set_held", land_after):
+            code, out, _ = self.cmd(self.operator, "cancel", "lead-dev")
+        self.assertEqual(self.outcome(flying)["o"], "delivered")
+        self.assertIn(f"being delivered when the hold began, they may still arrive: #{flying}", out)
+
+    def test_cancel_reads_the_terminal_after_the_hold(self):
+        """architect-2 at 5acf7b5: a member that went idle during preflight is not pressed."""
+        self.fake.set_status(self.term, "working", app="claude-code")
+        set_held = factory.set_held
+
+        def idle_after(state, names, on, guard=None):
+            held = set_held(state, names, on, guard)
+            self.fake.set_status(self.term, "idle", app="claude-code")
+            return held
+
+        with patch.object(factory, "set_held", idle_after):
+            code, out, _ = self.cmd(self.operator, "cancel", "lead-dev")
+        self.assertEqual(code, 0)
+        self.assertIn("@lead-dev: was not working", out)
+        self.assertEqual(self.interrupts(), [])
 
     def test_release_drop_error_keeps_hold(self):
         self.assertEqual(self.cmd(self.operator, "cancel", "lead-dev")[0], 0)

@@ -5791,11 +5791,12 @@ def case_11(run, role, harness, adapter_class):
                 run.row(11, name, role, harness, "not_run", f"case 11 {name}", reason=str(why))
 
 
-def _reports_after(log, after, operator="operator"):
-    """IDs of messages lead-dev committed to the operator after message `after`."""
+def _reports_after(log, after, operator="operator", tag=None):
+    """IDs of messages lead-dev committed to the operator after message `after` (carrying tag, when given)."""
     records, box = log.read_box()
     return [rec["id"] for rec in records if rec["t"] == "msg" and rec["id"] > after and rec["id"] in box.msgs
-            and rec.get("from") == "lead-dev" and rec.get("to") == [operator] and rec.get("kind") == "say"]
+            and rec.get("from") == "lead-dev" and rec.get("to") == [operator] and rec.get("kind") == "say"
+            and (tag is None or tag in rec.get("text", ""))]
 
 
 def _cancel_notice(log, after):
@@ -5818,8 +5819,8 @@ def _long_turn(team, member):
 def _cancel_report(team, log, member, run, role, harness):
     work, release, finished = _long_turn(team, member)
     turn, mark = team.get(member)["turn"], max(log.read_box()[1].msgs)
-    pressed = time.monotonic()
-    code, out = team.call("cancel", "lead-dev", "Qualification: this task is cancelled.", timeout=120)
+    pressed, tag = time.monotonic(), token()
+    code, out = team.call("cancel", "lead-dev", f"Qualification: put {tag} in your report.", timeout=120)
     ended_at = team.until(lambda: team.state(member) != "working" or None, 60) and time.monotonic()
     notice = _cancel_notice(log, mark)
     run.row(12, "cancel-stop", role, harness, "measured", "the stop key's effect on a working member, recorded",
@@ -5840,7 +5841,7 @@ def _cancel_report(team, log, member, run, role, harness):
         release.touch()
         delivered = team.until(settled, 300)
     after_notice = list(_lines(work)) if delivered else None
-    reports = team.until(lambda: _reports_after(log, notice) or None, 300) or []
+    reports = team.until(lambda: _reports_after(log, notice, tag=tag) or None, 300) or []   # this cancel's report
     release.touch()                                   # a turn that was never stopped can end now
     team.until(lambda: team.state(member) in READY, 300)
     time.sleep(10)
