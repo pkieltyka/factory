@@ -445,8 +445,7 @@ def _errored(record, key):
 
 
 def qa_transcripts(roots, labelled=False):
-    """Claude Code and Codex session files of conversations whose working directory is under one of roots, read
-    from their normal places (never anything else there); with labelled, [(harness, path)]."""
+    """Session files for a scratch root, including omp's Factory-managed resume directory."""
     roots = [str(pathlib.Path(r)) for r in roots]
     if not roots:
         return []
@@ -467,6 +466,8 @@ def qa_transcripts(roots, labelled=False):
                       for f in d.glob("*.jsonl")]
         except OSError:
             pass
+    for root in roots:
+        found += [("omp", f) for f in pathlib.Path(root).glob("cache/factory-skill/*/*/sessions/*-omp/*.jsonl")]
     sessions = pathlib.Path(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")) / "sessions"
     for day in {time.strftime("%Y/%m/%d", time.localtime(time.time() - s)) for s in (0, 86400)}:
         for f in sorted((sessions / day).glob("rollout-*.jsonl")) if (sessions / day).is_dir() else []:

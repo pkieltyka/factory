@@ -7246,6 +7246,17 @@ class HcCheckTests(unittest.TestCase):
 
 
 class QualifyJudgeTests(unittest.TestCase):
+    def test_omp_restores_its_session_transcript_from_the_qa_cache(self):
+        import live
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        session = root / "cache/factory-skill/work/core/sessions/lead-dev-omp"
+        session.mkdir(parents=True)
+        transcript = session / "session.jsonl"
+        transcript.write_text('{"type":"message","message":{"role":"user","content":[{"type":"text","text":"abc"}]}}\n')
+        team = types.SimpleNamespace(dir=root, real=True)
+        self.assertIn(("omp", transcript), live.qa_transcripts([root], labelled=True))
+        self.assertEqual(live._session_inputs(team, "omp", "abc"), ["abc"])
+
     def test_claude_pasted_input_excludes_api_copy_and_keeps_body_bytes(self):
         import live
         header = "[message 1 | from architect | to lead-dev | sent 2026-11-28T22:30:45Z]"
