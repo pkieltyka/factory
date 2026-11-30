@@ -13,6 +13,8 @@ Both attempts used Codex 0.172.0 and `gpt-6.2-astra`. The member readiness check
 
 The case 11 record is `case11-codex-2.json` under `/tmp/claude-1000/factory-qa-243-evidence-KbtHM6/`. The case 15 record is `/tmp/factory-qa-246-5f768bd.7pK72R/codex-member-15.json`. These runs establish a missed readiness window. The time at which the member first became ready is unknown in both records.
 
+The case 11 rerun at the same head and model, `20261130T154350Z-3372083`, reached ready and passed all three rows (`case11-codex-3.json` in the same evidence directory).
+
 ## Codex linked-reply rerun
 
 Case 15 passed with `gpt-6-luna` at `36b9245` (Factory `2297fef72789`), run `20261130T155610Z-3617225`. The question was sent at 15:57:04 UTC, about 54 s after the run began. The checkpoint was final after about 109 s. Question #5 reached both members. `lead-dev` saw the reply instruction and sent one linked reply, #6. Quiet note #7 named only `reviewer` as missing a reply, and the scoped waiver stayed in the inbox after keeper restart. Record `/tmp/factory-qa-246-36b9245.2Evs7n/codex-member-15-luna.json`. This rerun passed the readiness gate with a different model pin.
@@ -22,6 +24,8 @@ Case 15 passed with `gpt-6-luna` at `36b9245` (Factory `2297fef72789`), run `202
 Codex member case 16 passed both rows on `fcb1776` (Factory `7b985510269d`, hc 0.1.20, rodeo 0.2.1). Run `20261130T155404Z-3597136` used the previously qualified `gpt-6-luna` pin. Updates #3 and #4 stayed queued and off screen with the recipient still at turn 2 across a keeper restart. The ordinary #5 carried both IDs in one submitted input, with three receipts on t3 at turn 2. The member retrieved both full bodies and wrote their tokens once in order, ending at turn 3. In the overflow row, quiet note #8 arrived while #7 stayed queued. Oversized wake #9 ran without naming #7, which remained queued. Record `/tmp/factory-qa-246-fcb1776.X2wTXp/codex-member-16.json`.
 
 Claude Code operator case 16 passed at `e9dbd4b` (Factory `2297fef72789`) with Claude Code 2.1.332 and `claude-fable-5-2`. In run `20261130T155746Z-3625686`, the Codex peer reported ready 11.6 s after `up`. The operator stayed at turn 1 across storage and keeper restart. One input for ordinary #5 listed both updates, #3 and #4, with three receipts on t1 at turn 1. The operator retrieved both tokens in order and ended at turn 2. Record `/tmp/factory-qa-246-e9dbd4b.gBeRfx/claude-operator-16.json`.
+
+Claude Code member cases 15 and 16 both passed in one invocation at `ab0ccc1` (Factory `2297fef72789`). In run `20261130T160010Z-3635488`, question #5 reached `lead-dev` and `reviewer`. The linked reply was #6, quiet note #7 named only `reviewer`, and the waiver stayed closed after restart. On the second scratch team, updates #3 and #4 stayed queued and absent through restart at turn 1. Ordinary #5 carried both IDs to t3; the member finished at turn 2 with both retrieved tokens written once in order. Record `/tmp/factory-qa-246-member-stage.pSbbqW/claude-member.json`.
 
 ## Regression checks on the integration head
 
