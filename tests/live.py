@@ -3941,10 +3941,11 @@ def case_5(run, role, harness, adapter_class):
 
 
 def factory_module(script):
-    """The private copy of Factory as a module, loaded once (phase_8.md §1)."""
+    """Load the active private copy of Factory, whose printed commands name its own script."""
     import importlib.util
+    script = pathlib.Path(script).resolve()
     module = sys.modules.get("factory_under_test")
-    if module is None:
+    if module is None or module.SCRIPT != script:
         spec = importlib.util.spec_from_file_location("factory_under_test", script)
         module = importlib.util.module_from_spec(spec)
         sys.modules["factory_under_test"] = module

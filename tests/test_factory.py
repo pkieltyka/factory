@@ -8729,10 +8729,13 @@ class StartMemberTests(unittest.TestCase):
         say = shlex.join(["python3", str(factory.SCRIPT), "say"]) + " *"
         self.assertIn(say, values["sandbox"]["excludedCommands"])
         drop = shlex.join(["python3", str(factory.SCRIPT), "drop"]) + " *"      # a member drops its own (#243)
+        waive = shlex.join(["python3", str(factory.SCRIPT), "waive-reply"]) + " *"
         self.assertEqual(values["sandbox"]["excludedCommands"],
-                         [shlex.join(["python3", str(factory.SCRIPT), c]) + " *" for c in ("say", "inbox", "drop")])
+                         [shlex.join(["python3", str(factory.SCRIPT), c]) + " *"
+                          for c in ("say", "inbox", "drop", "waive-reply")])
         self.assertIn(f"Bash({drop})", values["permissions"]["allow"])
         self.assertIn(f"Bash({say})", values["permissions"]["allow"])
+        self.assertIn(f"Bash({waive})", values["permissions"]["allow"])
         self.assertEqual(values["permissions"]["additionalDirectories"], [str(self.state / "messages" / name)])
 
     def test_a_symbolic_link_for_a_message_folder_is_refused_before_anything_starts(self):
@@ -9370,6 +9373,24 @@ class QualifyReportTests(unittest.TestCase):
 
 
 class QualifyFrameworkTests(unittest.TestCase):
+    def test_reply_lead_uses_the_active_candidate_after_an_earlier_team_closes(self):
+        import live
+
+        msg = {"id": 4, "from": "operator", "needs_reply": True}
+        scripts, leads = [], []
+        with patch.dict(sys.modules, {"factory_under_test": None}):
+            for _ in range(2):
+                with tempfile.TemporaryDirectory(prefix="factory-qa-reply-") as directory:
+                    skill = pathlib.Path(directory) / "skill"
+                    shutil.copytree(factory.SKILL, skill, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                    script = skill / "scripts" / "factory.py"
+                    module = live.factory_module(script)
+                    scripts.append(str(script.resolve()))
+                    leads.extend(module.reply_lead(msg, "lead-dev", pathlib.Path(directory)))
+        self.assertIn(scripts[0], leads[0])
+        self.assertIn(scripts[1], leads[1])
+        self.assertNotIn(scripts[0], leads[1])
+
     """phase_8.md §1 and §5.1: selection, rows, the case rule, exit precedence and checkpoints, with no login."""
 
     def test_qa_environment_drops_every_herdr_variable(self):
