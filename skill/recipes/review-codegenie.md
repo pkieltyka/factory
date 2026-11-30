@@ -10,7 +10,7 @@ The person installs the public [codegenie CLI](https://github.com/0xPolygon/code
 
 `codegenie --help`
 
-## Network in a sandbox
+**Network in a sandbox**
 
 Confirm the owner allows the selected provider, network access and cost. Start the review inside the sandbox. If it reports `ENETUNREACH`, check the error and the runtime used by codegenie. When the sandbox supplies an authorized proxy and that Node version supports it, prefix the same review command with `NODE_USE_ENV_PROXY=1` to use the existing proxy. Node added the variable in 22.21.0 and 24.0.0. [Node CLI reference](https://nodejs.org/api/cli.html#node_use_env_proxy1)
 
