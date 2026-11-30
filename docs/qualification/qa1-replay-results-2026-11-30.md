@@ -5,7 +5,7 @@
 - **Candidates:** runs 1 and 2 used `65d1c21b89d352f7d4ca1773850cb982539882f1` (Factory `9484ea794870`). Runs 3 and 4 used the final candidate, `b8d5809a7edcb26a23a7a157040da982644bb9c7` (Factory `e1281725b52f`). Each was a clean detached checkout. hc 0.1.20, Codex 0.172.0.
 - **Models in runs 2, 3 and 4:** operator claude-opus-5-5, lead-dev and reviewer gpt-6.2-astra on Codex, pm openai/gpt-6-astra on pi. Members ran at medium thinking.
 - **Scenarios:** [qa1-replay-scenarios.md](qa1-replay-scenarios.md). **Set-up:** [qa1-replay-setup.md](qa1-replay-setup.md).
-- **Evidence:** `/tmp/claude-1000/factory-qa-p0-c0vlF0/`, with `real-1` to `real-4` for the replay, `rehearsal-*` for the fake-agent rehearsals and `trust` for the measurements. /tmp can be cleared, so copy anything to be kept.
+- **Evidence:** `/tmp/claude-1000/factory-qa-p0-c0vlF0/`, with `real-1` to `real-4` for the replay, `rehearsal-*` for the fake-agent rehearsals and `trust` for the measurements. These files are in volatile storage and `/tmp` can be cleared. Keep the raw evidence in place until the owner decides where it should be kept.
 
 ## Replay
 
