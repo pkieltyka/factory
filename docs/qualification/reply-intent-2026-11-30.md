@@ -44,8 +44,10 @@ The OpenCode case 15 rerun passed at `293b90d` (Factory `2ed2936fdda3`), run `20
 
 Codex operator case 16 passed on `da466bb` with `gpt-6-luna`, run `20261130T161404Z-3696795`. The operator remained at its original turn while both updates were queued and during the keeper restart. One submitted input listed the two IDs on the later ordinary wake, and the operator wrote both retrieved tokens once in order. Record `codex-operator-16.json` in the staged evidence directory.
 
-The staged matrix has 15 passing rows of record, including the Codex overflow row. The earlier startup misses remain in the ledger. Each passing row is attributed to the source that produced it.
+The staged matrix has 15 passing rows of record, including the Codex overflow row. Architect-2 verified the raw checkpoints, the Factory hashes at their recorded heads, the reviewer’s local progress lines and the delivered quiet note in the overflow run. The earlier startup misses remain in the ledger.
 
 ## Regression checks on the integration head
 
 At `fcb1776`, both suites completed 641 tests. The fake suite skipped 27. The private real-hc suite skipped 266 and ran all 33 hc contract checks. Private rodeo smoke passed 10/10, cross qualification passed 4/4, and the Codex multi-profile fixture passed all four case 15/16 rows. The full merged-base checks remain pending.
+
+At `91ae800`, stacked on #244 candidate `895d135`, both suites completed 655 tests. The fake suite skipped 27. The private real-hc suite skipped 278 and ran all 33 hc contract checks. Private rodeo smoke passed 10/10 and cross qualification passed 4/4. The three Codex case 16 fixture rows passed, including the tightened quiet-note receipt check. Records are under `/tmp/factory-qa-246-91ae800.E8h86J/`.
