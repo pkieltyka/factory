@@ -43,7 +43,7 @@ Runner: lead-dev-2. Runs 1 to 4 used `tests/replay.py` at ac95496, 09884a1, 712c
 
 ## Evidence captured for each run
 
-The runner captured the records below under `/tmp/claude-1000/factory-qa-p0-c0vlF0/`. The raw evidence was found missing on 2026-12-01 after a restart (machine start: 19:28:42 UTC). Whether the restart or a cleanup removed it is unknown. The raw evidence cannot be rechecked. The recorded results, hashes and reviews predate the loss. A filename-only check found Claude operator transcripts for replay runs 2–4 outside `/tmp`. Their contents were not opened during that check, and the Codex and pi originals were not matched to runs.
+The runner captured the records below under `/tmp/claude-1000/factory-qa-p0-c0vlF0/`. The captured evidence in that directory was found missing on 2026-12-01 after a restart (machine start: 19:28:42 UTC). Whether the restart or a cleanup removed it is unknown. It cannot be rechecked there. The results, hashes and reviews were recorded earlier. A filename-only check found Claude operator transcripts for replay runs 2–4 outside `/tmp`. Their contents were not opened during that check, and the Codex and pi originals were not matched to runs.
 
 The runner collected these records before stopping the team, because stopping it removes the team's folder:
 
