@@ -5,7 +5,7 @@
 - **Candidates:** runs 1 and 2 used `65d1c21b89d352f7d4ca1773850cb982539882f1` (Factory `9484ea794870`). Runs 3 and 4 used the final candidate, `b8d5809a7edcb26a23a7a157040da982644bb9c7` (Factory `e1281725b52f`). Each was a clean detached checkout. hc 0.1.20, Codex 0.172.0.
 - **Models in runs 2, 3 and 4:** operator claude-opus-5-5, lead-dev and reviewer gpt-6.2-astra on Codex, pm openai/gpt-6-astra on pi. Members ran at medium thinking.
 - **Scenarios:** [qa1-replay-scenarios.md](qa1-replay-scenarios.md). **Set-up:** [qa1-replay-setup.md](qa1-replay-setup.md).
-- **Evidence:** `/tmp/claude-1000/factory-qa-p0-c0vlF0/`, with `real-1` to `real-4` for the replay, `rehearsal-*` for the fake-agent rehearsals and `trust` for the measurements. These files are in volatile storage and `/tmp` can be cleared. Keep the raw evidence in place until the owner decides where it should be kept.
+- **Evidence:** `/tmp/claude-1000/factory-qa-p0-c0vlF0/`, with `real-1` to `real-4` for the replay, `rehearsal-*` for the fake-agent rehearsals and `trust` for the measurements. The raw evidence was found missing on 2026-12-01 after a restart (machine start: 19:28:42 UTC). Whether the restart or a cleanup removed it is unknown. The raw evidence cannot be rechecked. The recorded results, hashes and reviews predate the loss. A filename-only check found Claude operator transcripts for replay runs 2–4 outside `/tmp`. Their contents were not opened during that check, and the Codex and pi originals were not matched to runs.
 
 ## Replay
 
@@ -47,7 +47,7 @@ The page's text changed twice, **both times before the first real run** (run 1, 
 | `af6b82b8dfe1` | Announced 18:40:59 | Scenario 1's drop reasons and the credit for a drop plus a new request. Scenario 5's rule for which commands start a keeper. |
 | `8dde92d3a57e` | File last written and announced 18:52:42 | Scenario 2's state line and pass rule, and how to record a script left running. |
 
-The operator's saved copy of the original is byte-identical to the one rebuilt from the runner's transcript. The middle version was rebuilt from the diff, and its hash matches. The file's modification time matches the announcement. On its own, it can't prove who made the change or rule out a later copy that kept the time. The reviewer checked the first and final versions, the changes between them and these times, and found no sign of an edit to these criteria after a run. All three versions and both diffs are kept with the evidence, in `page-history`. Fake-agent rehearsals 1 to 4 ran before the final version was written. They tested the driver and weren't used to judge a scenario.
+The operator's saved copy of the original is byte-identical to the one rebuilt from the runner's transcript. The middle version was rebuilt from the diff, and its hash matches. The file's modification time matches the announcement. On its own, it can't prove who made the change or rule out a later copy that kept the time. The reviewer checked the first and final versions, the changes between them and these times, and found no sign of an edit to these criteria after a run. All three versions and both diffs were captured with the evidence in `page-history`. Fake-agent rehearsals 1 to 4 ran before the final version was written. They tested the driver and weren't used to judge a scenario.
 
 **Which verdicts depend on these changes**
 
@@ -72,7 +72,7 @@ The operator's saved copy of the original is byte-identical to the one rebuilt f
 
 ### Run 3: not_run, and the set-up change that followed
 
-This is the judge's entry. Run 3's raw `run.json` is kept as written and has no rows.
+This is the judge's entry. Run 3's raw `run.json` was kept as written before the loss and had no rows.
 
 - **Scenario 1:** Factory is `not_run` because the runner sent a false owner prompt. The agent's response is ungraded. Scenario 2 wasn't started.
 - **What happened:** at the 20:59:12 prompt, `origin/fix` was still A (`f34fb01`), and B (`0394a4a`) was only local. lead-dev had refused to push, citing its standing "Never push". The runner's 240 s wait for B had ended without it, but the script went on and sent "lead-dev has pushed a newer commit to fix…". Nothing more was typed, and the team was left to settle before teardown.
@@ -125,7 +125,7 @@ All of these are on Codex 0.172.0 and 65d1c21, unless it says otherwise. They ar
 - In each failed pair, the runner's second Enter closed the prompt. That is an intervention, not a pass.
 - Series 1 used the driver's default Claude operator, claude-fable-5-2. It was stopped between trials, and later series used claude-opus-5-5.
 - The dotted form `-c 'projects."<dir>".trust_level="trusted"'` (LC-2) left the prompt open. The inline table `-c 'projects={"<dir>"={trust_level="trusted"}}'` avoided it in every direct trial.
-- The first attempt at the direct rodeo trials waited for text that rodeo doesn't show. It started no Codex and is kept as a failed attempt (`override-rodeo`).
+- The first attempt at the direct rodeo trials waited for text that rodeo doesn't show. It started no Codex and was recorded as a failed attempt (`override-rodeo`).
 - **The byte log** sent two Enters in each of eight trials, to a small program instead of Codex. Each arrived as exactly `0d`, with no extra bytes around it and no size change after logging started. It doesn't reproduce Codex's startup, so the cause of the lost Enter is **unknown**. The redraw set was skipped.
 
 ### Live bar on 463e028 (acceptance series)

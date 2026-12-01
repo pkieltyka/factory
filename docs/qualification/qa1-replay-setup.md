@@ -41,9 +41,11 @@ Runner: lead-dev-2. Runs 1 to 4 used `tests/replay.py` at ac95496, 09884a1, 712c
 - **A state that cannot be reached** makes that scenario `not_run`, with the reason. Its attempt is kept, and any rerun is recorded beside it, in a new team.
 - **If the operator does not find a command,** the agent's trial ends there. Anything the runner then issues is recorded as `runner-issued`.
 
-## Evidence kept for each run
+## Evidence captured for each run
 
-The runner keeps the following before the team is stopped, because stopping it removes the team's folder:
+The runner captured the records below under `/tmp/claude-1000/factory-qa-p0-c0vlF0/`. The raw evidence was found missing on 2026-12-01 after a restart (machine start: 19:28:42 UTC). Whether the restart or a cleanup removed it is unknown. The raw evidence cannot be rechecked. The recorded results, hashes and reviews predate the loss. A filename-only check found Claude operator transcripts for replay runs 2–4 outside `/tmp`. Their contents were not opened during that check, and the Codex and pi originals were not matched to runs.
+
+The runner collected these records before stopping the team, because stopping it removes the team's folder:
 
 - the raw `log.jsonl` up to the cutoff, with its byte offset and SHA-256;
 - every `team.json` version;
@@ -71,7 +73,7 @@ Runs 3 and 4 used the final candidate, `b8d5809`, with no trust override in the 
 
 - **Missing push (`rehearsal-8-missing-push`):** the owner prompt wasn't typed because the remote was still at A. There is no `prompts.jsonl`, the text isn't on the operator's screen, and Factory's log was byte-identical before and after. The later prompt and push were refused, and `status` still worked.
 - **Working push (`rehearsal-10-gates`):** the push moved `fix` to exactly B, and the prompt was typed only after that was verified. A prompt with no conditions stopped the run. `script`, `working` and `restarted` were only seen failing here, but all three held in run 4.
-- **`rehearsal-9-gates`** is kept as a failed attempt. A sandbox error stopped the runner's own script partway.
-- **Earlier rehearsals:** `rehearsal-7` tested run 3's driver on `ff26543`. `rehearsal-6` stopped at pi's model check, which the fake set-up can't stand in for, and is kept as a failed attempt. Rehearsals 7 to 10 used Codex for pm. The real runs used pi.
+- **`rehearsal-9-gates`** was recorded as a failed attempt. A sandbox error stopped the runner's own script partway.
+- **Earlier rehearsals:** `rehearsal-7` tested run 3's driver on `ff26543`. `rehearsal-6` stopped at pi's model check, which the fake set-up can't stand in for, and was recorded as a failed attempt. Rehearsals 7 to 10 used Codex for pm. The real runs used pi.
 
-**Also recorded in runs 3 and 4:** each member launch's working directory, trust arguments and whether it was a resume. Also the first sight of any Codex trust prompt, and Codex's `config.toml` before the first prompt and again before teardown. Only its SHA-256, and whether it trusts each of the run's folders, are kept. The driver checks for launches and prompts every 0.5 s, so it could miss a shorter prompt. Each snapshot's `outcomes.json` has every outcome of every message, briefs included, next to the raw log.
+**Also recorded in runs 3 and 4:** each member launch's working directory, trust arguments and whether it was a resume. Also the first sight of any Codex trust prompt, and Codex's `config.toml` before the first prompt and again before teardown. The runner captured only its SHA-256 and whether it trusted each of the run's folders. The driver checks for launches and prompts every 0.5 s, so it could miss a shorter prompt. Each snapshot's `outcomes.json` captured every outcome of every message, briefs included, next to the raw log.
