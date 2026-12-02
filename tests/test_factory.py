@@ -11716,6 +11716,23 @@ class SkillTextTests(unittest.TestCase):
         self.assertIn(first.split(".")[0], member)
         self.assertIn("queued (held)", member)
 
+    def test_skill_text_teaches_separate_reviews(self):
+        """#249: a separate review is a guide in leading.md and a request template, with no command: verdicts go
+        only to the operator, a safety warning goes at once, and the text promises no secrecy."""
+        leading = (factory.SKILL / "references" / "leading.md").read_text()
+        template = (factory.SKILL / "templates" / "review-request.md").read_text()
+        section = leading.split("## Review and integrate", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("(../templates/review-request.md)", section)
+        self.assertIn("(../references/leading.md#review-and-integrate)", template)
+        for text in (section, template):
+            self.assertIn("--needs-reply", text)
+            self.assertIn("keeps nothing secret", text)
+        self.assertIn("only to you", section)
+        self.assertIn("only to me", template)                          # the operator sends it, whatever its name
+        self.assertIn("--reply-to", template)
+        self.assertIn("at once", template)
+        self.assertIn("factory.py drop N", section)
+
     @staticmethod
     def pages():
         root = factory.SKILL.parent
