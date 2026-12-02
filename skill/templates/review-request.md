@@ -12,7 +12,7 @@ Checklist for the operator:
 
 ---
 
-This is a separate review. You and <the other reviewer> each review the same commit on your own, and I compare the verdicts.
+This is a separate review. Both recipients of this message review the same commit separately, and I compare the verdicts.
 
 - **Commit:** `<full commit>` on branch `<branch>`, against `<base commit>`. Review exactly this commit, even if the branch moves.
 - **Task and criteria:** <goal, acceptance criteria, ticket>
