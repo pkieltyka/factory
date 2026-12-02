@@ -288,8 +288,10 @@ def interrupt_proof(fault, messages):
                None)
     times = [step.get("at") for step in (receipt, working, ended)]
     turns = [step.get("turn") for step in (receipt, working, ended)]
+    cutoff = receipt.get("log_cutoff")
     consistent = (
-        msg is not None and assignment(msg, fault.item) and msg.delivered == fault.assignment
+        msg is not None and assignment(msg, fault.item) and msg.started is True and msg.delivered == fault.assignment
+        and type(cutoff) is int and cutoff > 0
         and msg.terminal == receipt.get("terminal") == fault.terminal and msg.turn == turns[0] == fault.turn
         and working.get("terminal") is not None and working.get("terminal") == ended.get("terminal")
         and all(type(turn) is int for turn in turns) and turns[2] > turns[1]
@@ -542,6 +544,8 @@ class Sampler(threading.Thread):
     live operator `working` sample from a core request made after that receipt was read. It reads the log with its
     own offset, never mutates the observer, and never interrupts; a slow tracker collector cannot hide the sample."""
 
+    STOP_SECONDS = 30                         # longer than a core request's own timeout
+
     def __init__(self, qa, factory, state, interval=0.25, clock=time):
         super().__init__(daemon=True)
         self.qa, self.state, self.interval, self.clock = qa, state, interval, clock
@@ -590,10 +594,13 @@ class Sampler(threading.Thread):
         with self.lock:
             return self.witnesses.get((ident, recipient))
 
-    def stop(self):
+    def stop(self, timeout=None):
+        """Stop and join before the final checkpoint. A read still in flight after the timeout is an error."""
         self.halt.set()
         if self.is_alive():
-            self.join(10)
+            self.join(self.STOP_SECONDS if timeout is None else timeout)
+        if self.is_alive() and self.error is None:
+            self.error = RuntimeError("it did not stop: a log or core read was still in flight")
 
 
 CODE_PATHS = ("calc", "tests", "ci.sh")
@@ -1368,7 +1375,7 @@ def rehearse(args, core, rodeo, skill, hc):
                     driver.factory("down", allow=(0, 1, 2))
                 except (RuntimeError, subprocess.SubprocessError) as error:
                     result["teardown_error"] = str(error)
-    result["status"] = ("pass" if "error" not in result and "teardown_error" not in result and
+    result["status"] = ("pass" if not {"error", "teardown_error", "sampler_error"} & result.keys() and
                         all(r["status"] in {"pass", "measured"} for r in result["rows"]) else "fail")
     return result
 
@@ -1526,6 +1533,8 @@ def run_real(args, live):
                     observer.sampler.stop()
                     if observer.sampler.error is not None:
                         result["sampler_error"] = str(observer.sampler.error)
+                        if result["status"] in {"running", "pass"}:
+                            result.update(status="fail", detail=f"the operator sampler failed: {observer.sampler.error}")
                 if result["status"] == "running":
                     result.update(status="fail", detail="the runner ended the run before a verdict")
                 checkpoint(judge(evidence))

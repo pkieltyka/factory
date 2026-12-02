@@ -12195,6 +12195,78 @@ class E2EInterruptSamplingTests(unittest.TestCase):
         self.assertFalse(quiet.is_alive())
         self.assertIsNone(quiet.error)
 
+    def test_shutdown_joins_an_in_flight_read_or_reports_it(self):
+        for label, timeout, stopped in (("read ends in time", 5, True), ("read outlives the join", 0.05, False)):
+            with self.subTest(label):
+                entered, release = threading.Event(), threading.Event()
+
+                def rpc(method, *params):
+                    entered.set()
+                    release.wait(5)
+                    return {"terminals": []}
+                reads = [self.records()]
+                log = types.SimpleNamespace(read=lambda offset: (reads.pop() if reads else [], offset + 100))
+                sampler = e2e.Sampler(types.SimpleNamespace(rpc=rpc), types.SimpleNamespace(open_log=lambda _: log),
+                                      self.STATE, interval=0.01)
+                sampler.start()
+                self.assertTrue(entered.wait(5))
+                if stopped:
+                    threading.Timer(0.1, release.set).start()
+                sampler.stop(timeout)
+                try:
+                    self.assertEqual(sampler.is_alive(), not stopped)
+                    if stopped:
+                        self.assertIsNone(sampler.error)
+                    else:
+                        self.assertRegex(str(sampler.error), "did not stop: a log or core read was still in flight")
+                        with self.assertRaisesRegex(RuntimeError, "operator sampler failed: it did not stop"):
+                            sampler.witness(5, "lead-dev")
+                finally:
+                    release.set()
+                    sampler.join(5)
+
+    def test_a_sampler_that_does_not_stop_fails_the_real_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            parser = argparse.ArgumentParser()
+            e2e.add_arguments(parser)
+            args = parser.parse_args(["--tracker", "file", "--json", str(root / "result.json")])
+            team = types.SimpleNamespace(
+                dir=root, skill=factory.SKILL, script=factory.SCRIPT, operator_start={},
+                adapter=types.SimpleNamespace(model=lambda _: "qa", version=lambda _: "test"),
+                qa=types.SimpleNamespace(id="12345678", installed=[], installed_seen=lambda roots, harness_of: []),
+                harness_of=lambda record: None, env={"XDG_CACHE_HOME": str(root / "cache")},
+                call=unittest.mock.Mock(return_value=(0, "")))
+
+            @contextlib.contextmanager
+            def real_team(*_args, setup, **_kwargs):
+                setup(team)
+                yield team
+
+            class Stuck:
+                def __init__(self, *_args):
+                    self.error = None
+
+                def start(self):
+                    pass
+
+                def stop(self):
+                    self.error = RuntimeError("it did not stop: a log or core read was still in flight")
+
+            def collect(_collector, observer, _move, _deadline, _checkpoint):
+                self.assertIsInstance(observer.sampler, Stuck)
+                return [{"name": "every-row", "status": "pass"}]
+
+            with (patch.object(live, "QATeam", real_team), patch.object(live, "_versions", return_value={}),
+                  patch.object(live, "_operator_start", return_value=True), patch.object(live, "_operator_tab"),
+                  patch.object(live, "_rodeo", return_value=types.SimpleNamespace(paste=unittest.mock.Mock())),
+                  patch.object(e2e, "collect_run", collect), patch.object(e2e, "Sampler", Stuck)):
+                result = e2e.run_real(args, live)
+            self.assertEqual(result["status"], "fail")
+            self.assertIn("the operator sampler failed: it did not stop", result["detail"])
+            self.assertIn("did not stop", result["sampler_error"])
+            team.call.assert_called_once_with("down", timeout=60)
+
     def test_a_constructed_fault_without_matching_proof_cannot_pass(self):
         sample = E2EJudgeTests().normal()
         first = sample.tickets[0]
@@ -12209,6 +12281,8 @@ class E2EInterruptSamplingTests(unittest.TestCase):
             {**PROOF, "ended": {**PROOF["ended"], "turn": 0}},
             {**PROOF, "ended": {**PROOF["ended"], "terminal": "t8"}},
             {**PROOF, "working": {k: v for k, v in PROOF["working"].items() if k != "at"}},
+            {**PROOF, "receipt": {k: v for k, v in PROOF["receipt"].items() if k != "log_cutoff"}},
+            {**PROOF, "receipt": {**PROOF["receipt"], "log_cutoff": True}},
         )
         for proof in broken:
             with self.subTest(proof=proof):
@@ -12216,6 +12290,11 @@ class E2EInterruptSamplingTests(unittest.TestCase):
                 verdict = e2e.interrupt_row(evidence, first)
                 self.assertEqual(verdict["status"], "fail")
                 self.assertTrue(e2e.interrupt_proof(evidence.interrupt, evidence.messages))
+        self.assertIs(sample.messages[0].started, True)
+        for started in (False, None):
+            with self.subTest(started=started):
+                messages = (replace(sample.messages[0], started=started), *sample.messages[1:])
+                self.assertEqual(e2e.interrupt_row(replace(sample, messages=messages), first)["status"], "fail")
 
 
 class E2EGitHubEvidenceTests(unittest.TestCase):
