@@ -1541,6 +1541,7 @@ class WorktreeTests(unittest.TestCase):
             model = "gpt-6-luna"
         '''
         never = ("Never run `git commit`", "Do not stage files", "only branch you commit to", "Never push",
+                 "Stay in your worktree and on your branch",
                  "You are read-only", "Edits no code", "write only the plan")
         with Env(team_brief(brief), git=True) as e:
             tree, shared = e.run("brief", "architect").stdout, e.run("brief", "architect-2").stdout
@@ -1549,11 +1550,13 @@ class WorktreeTests(unittest.TestCase):
                     self.assertNotIn(rule, prompt)
                 self.assertIn("never `git add -A` or `git add .`", prompt)
             self.assertIn("- Commit as you need, on `ada/architect` by default.", tree)
+            self.assertIn("You work in your own git worktree,", tree)
             self.assertIn("`git merge main`", tree)
             self.assertIn("- You may commit as you need. Other agents work in this checkout too", shared)
             self.assertIn("tell operator what you committed", shared)
             lead = e.run("brief", "lead-dev").stdout
             self.assertIn("That is the only branch you commit to.", lead)
+            self.assertIn("Stay in your worktree and on your branch.", lead)
             self.assertIn("Never push, and never merge into or check out another branch", lead)
             reviewer = e.run("brief", "reviewer").stdout
             self.assertIn("Do not stage files. Never run `git commit`, `git merge` or `git push`.", reviewer)

@@ -4862,7 +4862,8 @@ def member_prompt(m, operator, cfg):
     architect = m["role"] == "architect"            # #251, the owner: guided, never restricted
     if m["branch"]:
         where = (f"You work in your own git worktree, `{m['dir']}`, on branch `{m['branch']}`. The main checkout is"
-                 f" `{cfg.root}`, on branch `{cfg.main_branch}`. Stay in your worktree and on your branch.")
+                 f" `{cfg.root}`, on branch `{cfg.main_branch}`."
+                 + ("" if architect else " Stay in your worktree and on your branch."))
         if architect:
             rules = [f"- Commit as you need, on `{m['branch']}` by default. Before a new task, bring it up to date"
                      f" with `git merge {cfg.main_branch}`. Stage only your own files, never `git add -A` or"
