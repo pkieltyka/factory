@@ -6238,8 +6238,10 @@ def cmd_status(args):
         cfg, state, _ = resolve_team(args, hc)
         team = team_key(cfg.root)
         records = hc.list(team)
-    except (HcDown, HcError) as error:
+    except HcDown as error:
         stop_with(f"hc is not reachable: {error}")
+    except HcError as error:
+        stop_with(f"keeper: could not be checked (hc refused the status check: {error})")
     except Problem as error:
         if access := state_access_error(None, error):
             stop_with(f"keeper: could not be checked ({access})")

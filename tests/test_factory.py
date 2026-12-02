@@ -7098,6 +7098,13 @@ class StateAccessTests(TeamCase):
         self.assertIn("team.json", err)
         self.assert_access(err, errno.EACCES)
 
+    def test_status_reports_an_hc_error_reply_as_a_refusal(self):
+        refusal = factory.HcError("denied", "terminal list denied")
+        with patch.object(factory.Hc, "list", side_effect=refusal):
+            code, out, err = self.cmd(self.operator, "status")
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn("keeper: could not be checked (hc refused the status check: denied: terminal list denied)", err)
+
     def test_status_distinguishes_a_stopped_team_from_an_absent_keeper(self):
         factory.update_team(self.state_dir, up=False)
         keeper, _ = self.terminal("keeper", kind="keeper", status=None)
