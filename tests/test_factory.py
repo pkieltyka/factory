@@ -12168,6 +12168,7 @@ class SkillTextTests(unittest.TestCase):
         workflow = brief.split("## Workflow", 1)[1].split("## Notes", 1)[0].strip()
         self.assertEqual(workflow, expected)
         self.assertIn("Only pm writes the tracker when present. Without pm, the operator writes it.", workflow)
+        self.assertIn("an architect may commit its own", workflow)              # #251: matches its instructions
 
     def test_shared_checkout_review_guides_preserve_commit_order(self):
         brief = (factory.SKILL / "templates/FACTORY.md").read_text()
