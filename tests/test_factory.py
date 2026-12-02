@@ -1752,6 +1752,16 @@ class WorktreeTests(unittest.TestCase):
             self.assertIn("Do not stage files. Never run `git commit`, `git merge` or `git push`.", prompt)
             self.assertNotIn("push your own assigned ticket branch", prompt)
 
+    def test_mixed_brief_keeps_shared_checkout_reviews_diff_first(self):
+        members = {"lead-dev": CATALOG_MEMBERS["lead-dev"],
+                   "architect": {**CATALOG_MEMBERS["architect"], "worktree": True}}
+        with Env(formation(members), git=True) as e:
+            brief = e.run("brief").stdout
+            row = next(line for line in brief.splitlines() if line.startswith("| **lead-dev** |"))
+            self.assertTrue(row.endswith("| the main checkout |"))
+            self.assertIn("For committed work, name the branch and exact commit in the review request.", brief)
+            self.assertIn("For ordinary uncommitted work in the shared checkout, request review of the exact diff.", brief)
+
     def test_ticket_switch_leaves_existing_branch_and_ignored_file_alone(self):
         with Env(self.REUSABLE, git=True) as e:
             _, member, directory = self.checkout(e)

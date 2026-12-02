@@ -5035,8 +5035,9 @@ def render_team_brief(cfg, members, operator, closing=None):
     if trees:
         guidance = (f"To review a teammate's branch: `git diff {cfg.main_branch}...<branch>` shows its commits, from any"
                     " checkout. Run `git -C <its path> branch --show-current` to read the checked-out branch and"
-                    " `git -C <its path> status` to see uncommitted changes. When you ask for review, name the branch"
-                    " and exact commit.")
+                    " `git -C <its path> status` to see uncommitted changes. For committed work, name the branch and"
+                    " exact commit in the review request. For ordinary uncommitted work in the shared checkout,"
+                    " request review of the exact diff.")
         out += ["", "## Worktrees", "", guidance]
     names = ", ".join("`" + m["name"] + "`" for m in members)
     messaging = " Use the send command in your standing instructions to message one or more teammates."
