@@ -11879,8 +11879,8 @@ class E2EJudgeTests(unittest.TestCase):
 
 
 PROOF = {"order": ["receipt", "working", "ended"],          # #273: the assignment receipt, then the operator
-         "receipt": {"message": 1, "recipient": "lead-dev", "terminal": "t2", "turn": 3, "log_cutoff": 900,
-                     "at": 100.0},
+         "receipt": {"message": 1, "recipient": "lead-dev", "terminal": "t2", "turn": 3, "started": True,
+                     "log_cutoff": 900, "at": 100.0},
          "working": {"terminal": "t1", "turn": 0, "at": 100.25},
          "ended": {"terminal": "t1", "turn": 1, "at": 103.0}}
 
@@ -12009,7 +12009,7 @@ class E2EObserverTests(unittest.TestCase):
         proof = evidence.interrupt.operator
         self.assertEqual(proof["order"], ["receipt", "working", "ended"])
         self.assertEqual(proof["receipt"], {"message": 3, "recipient": "lead-dev", "terminal": "t3", "turn": 2,
-                                            "log_cutoff": 40, "at": 10.0})
+                                            "started": True, "log_cutoff": 40, "at": 10.0})
         self.assertEqual(proof["working"], {"terminal": "t1", "turn": 5, "at": 10.5})
         self.assertEqual({k: proof["ended"][k] for k in ("terminal", "turn")}, {"terminal": "t1", "turn": 6})
         self.assertEqual(rpc.call_args_list[-1], call("terminal.interrupt", {"terminal": "t3"}))
@@ -12195,6 +12195,52 @@ class E2EInterruptSamplingTests(unittest.TestCase):
         self.assertFalse(quiet.is_alive())
         self.assertIsNone(quiet.error)
 
+    def test_the_checkpoint_keeps_whether_each_delivery_started(self):
+        sample = E2EJudgeTests().normal()
+        observer = types.SimpleNamespace(evidence=None, offset=0)
+        saved = {}
+        for started in (True, False, None):
+            observer.evidence = replace(sample, messages=(replace(sample.messages[0], started=started),
+                                                          *sample.messages[1:]))
+            result = e2e.evidence_result(observer, [], time.monotonic())
+            saved[started] = result["messages"][0]["started"]
+            self.assertIs(result["faults"][0]["operator"]["receipt"]["started"], True)
+        self.assertEqual(saved, {True: True, False: False, None: None})
+
+    def test_a_sampler_that_cannot_start_leaves_a_not_run_rehearsal(self):
+        parser = argparse.ArgumentParser()
+        e2e.add_arguments(parser)
+        args = parser.parse_args(["--tracker", "file", "--rehearse"])
+        closed = []
+
+        @contextlib.contextmanager
+        def core(name, **_kwargs):
+            yield types.SimpleNamespace(id="12345678", env={}, rpc=lambda *_: {"address": "t1"})
+            closed.append(name)
+
+        class NoThread:
+            def __init__(self, *_args):
+                pass
+
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+        loaded = types.SimpleNamespace(team_key=lambda _: "team", open_log=lambda _: None, LogDamage=factory.LogDamage)
+        fixture = types.SimpleNamespace(root=pathlib.Path("/scratch/work"))
+        rodeo = unittest.mock.Mock()
+        with (patch.object(e2e.shutil, "copytree"), patch.object(e2e, "load_factory", return_value=loaded),
+              patch.object(e2e, "make_local", return_value=fixture), patch.object(e2e, "write_formation"),
+              patch.object(e2e, "ready_command", return_value="true"),
+              patch.object(e2e, "fake_harness", return_value=(["fake"], {"XDG_CACHE_HOME": "/scratch/cache"})),
+              patch.object(e2e, "Sampler", NoThread), contextlib.redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(e2e.run(args, core, rodeo, factory.SKILL, "hc"), 2)
+        result = json.loads(output.getvalue())
+        self.assertEqual((result["mode"], result["status"]), ("fixture", "not_run"))
+        self.assertEqual(result["detail"], "the operator sampler could not start: can't start new thread")
+        self.assertEqual({r["name"]: r["status"] for r in result["rows"]}["quiet-then-chase"], "not_run")
+        self.assertEqual(closed, ["e2edrv", "e2eqa"])
+        rodeo.assert_not_called()
+
     def test_shutdown_joins_an_in_flight_read_or_reports_it(self):
         for label, timeout, stopped in (("read ends in time", 5, True), ("read outlives the join", 0.05, False)):
             with self.subTest(label):
@@ -12283,6 +12329,8 @@ class E2EInterruptSamplingTests(unittest.TestCase):
             {**PROOF, "working": {k: v for k, v in PROOF["working"].items() if k != "at"}},
             {**PROOF, "receipt": {k: v for k, v in PROOF["receipt"].items() if k != "log_cutoff"}},
             {**PROOF, "receipt": {**PROOF["receipt"], "log_cutoff": True}},
+            {**PROOF, "receipt": {**PROOF["receipt"], "started": False}},
+            {**PROOF, "receipt": {k: v for k, v in PROOF["receipt"].items() if k != "started"}},
         )
         for proof in broken:
             with self.subTest(proof=proof):

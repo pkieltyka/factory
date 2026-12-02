@@ -290,7 +290,8 @@ def interrupt_proof(fault, messages):
     turns = [step.get("turn") for step in (receipt, working, ended)]
     cutoff = receipt.get("log_cutoff")
     consistent = (
-        msg is not None and assignment(msg, fault.item) and msg.started is True and msg.delivered == fault.assignment
+        msg is not None and assignment(msg, fault.item) and msg.started is True and receipt.get("started") is True
+        and msg.delivered == fault.assignment
         and type(cutoff) is int and cutoff > 0
         and msg.terminal == receipt.get("terminal") == fault.terminal and msg.turn == turns[0] == fault.turn
         and working.get("terminal") is not None and working.get("terminal") == ended.get("terminal")
@@ -514,7 +515,8 @@ class Observer:
             operator_transition = {
                 "order": ["receipt", "working", "ended"],
                 "receipt": {"message": witness.ident, "recipient": witness.recipient, "terminal": witness.developer,
-                            "turn": witness.developer_turn, "log_cutoff": witness.log_cutoff, "at": witness.receipt_at},
+                            "turn": witness.developer_turn, "started": msg.started, "log_cutoff": witness.log_cutoff,
+                            "at": witness.receipt_at},
                 "working": {"terminal": witness.operator, "turn": witness.operator_turn, "at": witness.working_at},
                 "ended": {"terminal": operator["address"], "turn": operator["turn"], "at": time.monotonic()}}
         address = term["address"]
@@ -1347,8 +1349,13 @@ def rehearse(args, core, rodeo, skill, hc):
                                 empty=args.empty, rehearsal=True)
             observer = Observer(qa, factory, state, evidence)
             if not args.empty:
-                observer.sampler = Sampler(qa, factory, state)
-                observer.sampler.start()
+                try:
+                    observer.sampler = Sampler(qa, factory, state)
+                    observer.sampler.start()
+                except (RuntimeError, OSError, factory.LogDamage) as error:   # e.g. no thread could be started
+                    result.update(status="not_run", detail=f"the operator sampler could not start: {error}",
+                                  rows=judge(evidence), faults=[])
+                    return result
             started = time.monotonic()
             driver = Rehearsal(fixture, observer, term, {**qa.env, **env}, started + budget * 60)
             view = None
@@ -1427,7 +1434,7 @@ def evidence_result(observer, rows, started):
             "faults": [asdict(fault) for fault in (evidence.interrupt, evidence.kill) if fault is not None],
             "messages": [{"id": msg.ident, "kind": msg.kind, "sender": msg.sender, "recipient": msg.recipient,
                           "outcome": msg.outcome, "committed": msg.committed, "delivered": msg.delivered,
-                          "terminal": msg.terminal, "turn": msg.turn,
+                          "terminal": msg.terminal, "turn": msg.turn, "started": msg.started,
                           "items": [ticket.item for ticket in evidence.tickets if names_item(msg, ticket.item)]}
                          for msg in evidence.messages],
             "log_offset": observer.offset, "owner_inputs": evidence.prompts}
