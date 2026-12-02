@@ -37,6 +37,8 @@ Ask a question with `factory.py say reviewer --needs-reply --file /tmp/question.
 
 Use ordinary messages for blockers, decisions, handoffs and requests. A routine tracker update can stay on the tracker or be sent with `factory.py say operator --no-wake --file /tmp/update.md`. A deferred update is readable in the inbox. Its number and sender may be listed with the next ordinary delivery. Use the printed lookup for the full text.
 
+For a review request, use `factory.py say reviewer --review-branch peter/247 --review-commit "$full_commit" --file review.md`, with the short local branch name and full commit ID. Factory reads the team repository's local branch during delivery. A warning reports both commits if the branch moved, or says it couldn't check. Git reads stay local. A squash merge can leave the branch unchanged, so this check cannot detect it. Ask the reviewer to name the exact commit in their verdict.
+
 Check the reported tests before accepting work. `say` prints a message ID and one outcome per recipient.
 
 | Outcome | Action |
@@ -82,6 +84,11 @@ A `[factory note]` is an automated observation with no sender to reply to. It ma
 ## Review and integrate
 
 - Obtain peer review against the task and exact diff/commit; resolve findings before your final review. QA verifies applicable criteria and retests fixes; product can check acceptance. Name the lane, fast or deep, in a review request only when it differs from what `FACTORY.md` says.
+- **Separate reviews.** When two reviewers should check the same work without seeing each other's findings, send both one request from [templates/review-request.md](../templates/review-request.md) with `--needs-reply`, naming one full commit. Each works alone on that commit and sends its verdict only to you. Until both are in, pass no finding to the other reviewer, the developer or the tracker owner, and record on the tracker only that the separate review is under way. `status` and the quiet note name a reviewer who hasn't replied. Once both are in, send both verdicts together to the reviewers, the developer and the tracker owner; the reviewers may then compare notes with each other or with you. Act on a safety warning at once. If you have to pass it on first, record that the reviews are no longer fully separate.
+  - A verdict sent to anyone else ends full separation. `factory.py drop N` withdraws only copies still waiting. Record it, and ask the recipient not to pass it on.
+  - A reviewer that stops or must be replaced: decide whether to end the separate review early, and record why. A replacement gets the same request and commit. A member resumed with its conversation keeps the request; give a new conversation the request again.
+  - A later commit gets a new round; this one stays on its commit.
+  - This avoids sharing findings by mistake. It keeps nothing secret: agents on this machine can read files, tickets, logs and each other's panes.
 - Shared checkout: members leave changes uncommitted (an architect may commit its own); you review and commit, staging only the task's files, never `git add -A`. Worktree: the developer commits its branch; you review and merge. Check both `git diff <main>...<branch>` and `git -C <path> status`.
 - On Linux, while sandboxed Claude Code commands use this checkout, it holds empty read-only files such as `.bashrc`, `.mcp.json`, `.claude/settings.json` and `.git/config.lock`. They are the sandbox's mount points and go when those commands end: never stage them, and do not delete one while a sandboxed command may be running. While the lock exists Git cannot write `.git/config`, so push a new branch with `git push origin <branch>`, which records no upstream.
 - Before committing the tracker, check every touched record: status, verdict and one next-step field must agree. Have the tracker owner correct stale instructions. Include acceptance browser scripts/tests and their documented run command when committing or merging browser work.
