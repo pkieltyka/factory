@@ -1520,6 +1520,51 @@ class WorktreeTests(unittest.TestCase):
                 self.assertIsNone(factory.ensure_worktree(cfg, factory.plan(cfg, "backend-dev")))
             self.assertEqual(again.getvalue(), "")                          # the checkout is kept
 
+    def test_architects_get_commit_guidance_and_developers_keep_their_rules(self):
+        """#251, @operator: an architect, in a worktree or the shared checkout, is guided and never told it may not
+        commit; a worktree lead-dev and a shared reviewer keep their rules. The actual prompts and brief."""
+        brief = '''
+            [members.architect]
+            harness = "claude"
+            model = "claude-opus-5-5"
+            worktree = true
+            [members.architect-2]
+            role = "architect"
+            harness = "codex"
+            model = "gpt-6-astra"
+            [members.lead-dev]
+            harness = "codex"
+            model = "gpt-6-astra"
+            worktree = true
+            [members.reviewer]
+            harness = "codex"
+            model = "gpt-6-luna"
+        '''
+        never = ("Never run `git commit`", "Do not stage files", "only branch you commit to", "Never push",
+                 "You are read-only", "Edits no code", "write only the plan")
+        with Env(team_brief(brief), git=True) as e:
+            tree, shared = e.run("brief", "architect").stdout, e.run("brief", "architect-2").stdout
+            for prompt in (tree, shared):
+                for rule in never:
+                    self.assertNotIn(rule, prompt)
+                self.assertIn("never `git add -A` or `git add .`", prompt)
+            self.assertIn("- Commit as you need, on `ada/architect` by default.", tree)
+            self.assertIn("`git merge main`", tree)
+            self.assertIn("- You may commit as you need. Other agents work in this checkout too", shared)
+            self.assertIn("tell operator what you committed", shared)
+            lead = e.run("brief", "lead-dev").stdout
+            self.assertIn("That is the only branch you commit to.", lead)
+            self.assertIn("Never push, and never merge into or check out another branch", lead)
+            reviewer = e.run("brief", "reviewer").stdout
+            self.assertIn("Do not stage files. Never run `git commit`, `git merge` or `git push`.", reviewer)
+            self.assertIn("You are read-only", reviewer)
+            team = e.run("brief").stdout
+            for line in team.splitlines():
+                if line.startswith(("| **architect** |", "| **architect-2** |")):
+                    self.assertIn("Designs boundaries, interfaces and a buildable plan. |", line)
+            for rule in never + ("may not commit", "must not commit", "never commit", "read-only"):
+                self.assertNotIn(rule, team)
+
     def test_new_worktree_branch_passes_no_track(self):
         env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "branch.autoSetupMerge", "GIT_CONFIG_VALUE_0": "always"}
         with Env(team_brief(self.BRIEF), git=True) as e, patch.dict(os.environ, {**e.env, **env}):
