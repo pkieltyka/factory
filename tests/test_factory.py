@@ -12100,6 +12100,23 @@ class SkillTextTests(unittest.TestCase):
         self.assertEqual(workflow, expected)
         self.assertIn("Only pm writes the tracker when present. Without pm, the operator writes it.", workflow)
 
+    def test_shared_checkout_review_guides_preserve_commit_order(self):
+        brief = (factory.SKILL / "templates/FACTORY.md").read_text()
+        leading = (factory.SKILL / "references/leading.md").read_text()
+        prs = (factory.SKILL / "references/pull-requests.md").read_text()
+        self.assertIn("operator commits ordinary changes after review approval", brief)
+        self.assertIn("authorized ticket branch before requesting both reviews", brief)
+        self.assertIn("Integrate only after both reviewers approve that commit", brief)
+        separate = leading.split("- **Separate reviews.**", 1)[1].split("\n- ", 1)[0]
+        self.assertIn("Prepare the commit before requesting both reviews", separate)
+        self.assertIn("commit the developer's task files on an authorized ticket branch", separate)
+        self.assertIn("Integrate only after both reviewers approve that commit", separate)
+        shared = prs.split("- **Shared checkout:**", 1)[1].split("\n- ", 1)[0]
+        self.assertIn("commit on the ticket branch after the reviewer approves the exact diff", shared)
+        self.assertIn("commit the developer's changes on that branch before asking both reviewers", shared)
+        self.assertIn("Give both the same exact commit. After both approve it, follow the push, checks and merge steps",
+                      shared)
+
     def test_team_brief_uses_pane_titles(self):
         with Env() as env:
             brief = env.run("brief").stdout
