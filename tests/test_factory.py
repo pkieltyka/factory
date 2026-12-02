@@ -2101,8 +2101,8 @@ class ReviewRequestTests(TeamCase):
     def review_flags(self, commit=None):
         return ["--review-branch", self.branch, "--review-commit", commit or self.base]
 
-    def submit(self, *argv, caller=None):
-        code, out, err = self.say(self.operator if caller is None else caller, *argv)
+    def submit(self, *argv):
+        code, out, err = self.say(self.operator, *argv)
         self.assertEqual(code, 0, out + err)
         return int(out.splitlines()[0].split()[-1])
 
@@ -2173,6 +2173,7 @@ class ReviewRequestTests(TeamCase):
         invalid = [
             (["--review-branch", self.branch], "given together"),
             (["--review-commit", self.base], "given together"),
+            ([*self.review_flags(), "--review-branch="], "short local branch name"),
             ([*self.review_flags(), "--review-branch=refs/heads/main"], "short local branch name"),
             ([*self.review_flags(), "--review-branch=-main"], "short local branch name"),
             ([*self.review_flags(), "--review-branch", "bad\nbranch"], "short local branch name"),
@@ -7544,6 +7545,7 @@ class LogTests(unittest.TestCase):
 
     def test_review_metadata_requires_a_pair_on_an_ordinary_say(self):
         for extra in ({"review_branch": "topic"}, {"review_commit": "a" * 64},
+                      {"review_branch": "", "review_commit": "a" * 64},
                       {"review_branch": "topic", "review_commit": "a" * 64, "kind": "brief"},
                       {"review_branch": "topic", "review_commit": "a" * 64, "no_wake": True}):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
@@ -7551,7 +7553,10 @@ class LogTests(unittest.TestCase):
         self.assertFalse(self.log.path.exists())
         ident, _, _ = self.log.add("operator", ["reviewer"], "Review this",
                                   review_branch="topic", review_commit="A" * 64)
-        self.assertEqual(self.box().msgs[ident]["review_commit"], "a" * 64)
+        message = self.box().msgs[ident]
+        self.assertEqual(message["review_commit"], "a" * 64)
+        self.write_raw({**message, "id": ident + 1, "review_branch": ""})
+        self.assert_damage(3, "short local branch name")
 
     def box(self):
         records, end = self.log.read()

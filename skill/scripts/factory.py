@@ -666,7 +666,7 @@ REVIEW_OID = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
 def _review_problem(branch, commit):
     if branch is None or commit is None:
         return "--review-branch and --review-commit must be given together"
-    if not isinstance(branch, str) or not branch.isprintable() or branch.startswith(("-", "refs/")):
+    if not isinstance(branch, str) or not branch or not branch.isprintable() or branch.startswith(("-", "refs/")):
         return "--review-branch needs a short local branch name"
     if not isinstance(commit, str) or not REVIEW_OID.fullmatch(commit):
         return "--review-commit needs a full commit ID (40 or 64 hexadecimal digits)"
