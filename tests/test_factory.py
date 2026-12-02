@@ -11041,6 +11041,27 @@ class ConfigTests(unittest.TestCase):
             e.run("init", cwd=e.repo / "sub")                  # no repository: where you are
             self.assertTrue((e.repo / "sub/factory.toml").is_file())
 
+    def test_architects_commit_as_they_need(self):
+        """#251, the owner (2026-12-02): architects may commit as they need, guided rather than restricted. Nothing
+        tells one it is read-only or must not commit; the setup guide and templates recommend its own worktree."""
+        with Env() as e:
+            prompt = e.run("brief", "architect").stdout
+        for rule in ("You are read-only", "Edits no code", "write only the plan"):
+            self.assertNotIn(rule, prompt)
+        self.assertIn("Your commits, as you need them", prompt)
+        setup = (factory.SKILL / "references/cmd_setup.md").read_text()
+        self.assertIn("`worktree = true` for an architect", setup)
+        self.assertIn("get in each other's way", setup)
+        template = (factory.SKILL / "templates/factory.toml").read_text()
+        self.assertIn("# [members.architect]", template.split("# [members.frontend-dev]", 1)[0])
+        self.assertIn("get in each other's way", template)
+        sample = tomllib.loads((factory.SKILL.parent / "factory.toml.sample").read_text())
+        architects = [m for name, m in sample["members"].items() if m.get("role", name) == "architect"]
+        self.assertTrue(architects)
+        for member in architects:
+            self.assertIs(member.get("worktree"), True)
+            self.assertNotIn("never code", member.get("notes", ""))
+
     def test_brief_preview_and_member_prompt(self):
         with Env() as e:
             text = e.run("brief").stdout
