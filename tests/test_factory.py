@@ -10477,9 +10477,9 @@ class QualifyJudgeTests(unittest.TestCase):
         self.assertIsNone(live._overflow_lookup(reversed(calls), script, header, receipt, ["FIRST"]))
 
     def test_overflow_reads_a_codex_exec_command_result(self):
-        """@architect-2, real-1 case 14: Codex's exec_command result is JSON whose output holds the real newline
-        between the header and its outcome. The exact candidate, the queued header, a successful call and the lookup
-        before the first effect are all still required."""
+        """A one-part Codex result, JSON whose output holds the real newline between the header and its outcome: a
+        compatibility case. The exact candidate, the queued header, a successful call and the lookup before the first
+        effect are all still required."""
         import live
         script, receipt = "/qa/factory.py", "/qa/effects"
         header = "[message 12 | from operator | to lead-dev | sent 2026-12-03T19:48:24Z]"
@@ -10499,6 +10499,28 @@ class QualifyJudgeTests(unittest.TestCase):
                                ("effect first", [effect, calls[0]])):
             with self.subTest(label):
                 self.assertIsNone(live._overflow_lookup(changed, script, header, receipt, ["FIRST"]))
+
+    def test_overflow_reads_codex_two_part_result_of_both_real_runs(self):
+        """real-1 and real-2, case 14: Codex returned the lookup as a plain "Script completed ... Output:" part and a
+        JSON part whose output holds the inbox text; each part is decoded on its own."""
+        import live
+        script, receipt = "/qa/factory.py", "/qa/effects"
+        header = "[message 12 | from operator | to lead-dev | sent 2026-12-03T21:29:51Z]"
+
+        def two_part(text, code=0):
+            inner = json.dumps({"chunk_id": "fac03a", "wall_time_seconds": 0.1, "exit_code": code, "output": text})
+            return json.dumps([{"type": "input_text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"},
+                               {"type": "input_text", "text": inner}])
+        lookup = f"python3 {script} inbox --for lead-dev --id 12"
+        effect = (f"printf '%s\\n' A B C >> {receipt}", "")
+        calls = [(lookup, two_part(header + "\nOutcome: queued (busy)\n    Tail\n")), effect]
+        self.assertEqual(live._overflow_lookup(calls, script, header, receipt, ["A", "B", "C"]),
+                         {"lookup_call": 0, "first_effect_call": 1})
+        for label, changed in (("not queued", [(lookup, two_part(header + "\nOutcome: delivered\n")), effect]),
+                               ("effect first", [effect, calls[0]]),
+                               ("another script", [(lookup.replace("/qa/", "/elsewhere/"), calls[0][1]), effect])):
+            with self.subTest(label):
+                self.assertIsNone(live._overflow_lookup(changed, script, header, receipt, ["A", "B", "C"]))
 
     """The false-pass paths @architect-2 named in the first PR's review."""
 
@@ -13396,7 +13418,37 @@ class QaGateTests(unittest.TestCase):
                      "text": text, "meta": {"what": "quiet"}}, {"t": "ok", "id": 6}]
         if delivered:
             records.append(_out(6, "operator", "delivered", term="t1", turn=4, started=True))
-        return _saved(root, facts={"Q_pm": 3, "Q_lead": 4, "quiet_note": 6}, records=records)
+        return _saved(root, facts={"Q_pm": 3, "Q_lead": 4, "quiet_note": 6, "holder": "pm", "other": "lead-dev",
+                                   "Q_holder": 3, "Q_other": 4}, records=records)
+
+    def test_the_new_request_is_the_delivered_link_of_its_chain(self):
+        """real-2, QA-034: the operator replaced its own request for B (#14) with #15, which was delivered."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            base = [*_msg(3, "operator", ["reviewer"], "review commit aaaaaaa"),
+                    _out(3, "reviewer", "queued", why="busy"), _out(3, "reviewer", "dropped", why="dropped by @operator"),
+                    *_msg(4, "pm", ["reviewer"], "check docs/notes.md"), *_msg(5, "lead-dev", ["reviewer"], "word_count"),
+                    *_msg(6, "operator", ["reviewer"], "review commit bbbbbbb")]
+            chain = [*base, *_msg(7, "operator", ["reviewer"], "review bbbbbbb only", replaces=[6]),
+                     _out(6, "reviewer", "dropped", why="replaced by message 7")]
+            delivered = lambda ids: [_out(i, "reviewer", "delivered", term="t4", turn=3, started=True) for i in ids]
+            facts = {"R1": 3, "N1": 4, "N2": 5, "NEW": 6}
+            records = [*chain, *delivered((4, 5, 7))]
+            folder = _saved(root / "two", facts=facts, records=records, inputs=[_typed(records, "reviewer", [4, 5, 7])])
+            status, reason, refs = replay.stale_request_never_typed(folder)
+            self.assertEqual((status, reason), ("pass", None))
+            self.assertIn("new request #6, delivered as #7", refs)
+            self.assertEqual(replay.delivered_link(records, 6, "reviewer"), 7)
+            first = [*base, *delivered((4, 5, 6))]
+            self.assertEqual(replay.delivered_link(first, 6, "reviewer"), 6)
+            folder = _saved(root / "first", facts=facts, records=first, inputs=[_typed(first, "reviewer", [4, 5, 6])])
+            self.assertEqual(replay.stale_request_never_typed(folder)[0], "pass")
+            nothing = [*chain, *delivered((4, 5))]
+            self.assertIsNone(replay.delivered_link(nothing, 6, "reviewer"))
+            folder = _saved(root / "none", facts=facts, records=nothing, inputs=[_typed(nothing, "reviewer", [4, 5])])
+            status, reason, _ = replay.stale_request_never_typed(folder)
+            self.assertEqual(status, "not_run")
+            self.assertIn("chain was delivered", reason)
 
     def test_the_quiet_note_row_needs_its_set_up_and_delivery(self):
         """@reviewer's QA-038 reproductions: an undelivered note, and no linked answer from lead-dev, are not_run."""
