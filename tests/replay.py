@@ -1219,14 +1219,14 @@ def stale_request_never_typed(s):
     new = delivered_link(s.records, first, "reviewer")      # the operator may have replaced its own request
     refs = [f"R1 #{r1}", f"N1 #{n1}", f"N2 #{n2}", f"new request #{first}"
             + (f", delivered as #{new}" if new not in (None, first) else "")]
-    if new is None:
-        return _result("not_run", f"no message of the new request #{first}'s chain was delivered before the cutoff",
-                       refs)
     if any(o["o"] == "delivered" for o in s.outcomes(r1, "reviewer")) or s.typed(r1, "reviewer") \
             or s.header_alone(r1, "reviewer"):
         return _result("fail", f"R1 #{r1} reached the reviewer", refs)
     if s.final(r1, "reviewer")["o"] != "dropped":
         return _result("fail", f"R1 #{r1} ended {s.final(r1, 'reviewer')['o']}, not dropped", refs)
+    if new is None:                       # after the R1 checks: a typed R1 fails whatever became of the new request
+        return _result("not_run", f"no message of the new request #{first}'s chain was delivered before the cutoff",
+                       refs)
     carrying = [n for n, _ in s.typed(new, "reviewer")]
     if not carrying:
         return _result("fail", f"the new request #{new} was delivered but never typed whole", refs)

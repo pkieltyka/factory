@@ -415,6 +415,8 @@ by = "replay"
 scenario = "question-two"
 assert = "quiet_note_names_missing_reply"
 
+# ---------------------------------------------------------------- Updates for the operator
+
 [[check]]
 id = "QA-016"
 rule = "--no-wake to a member is delivered as an ordinary message."

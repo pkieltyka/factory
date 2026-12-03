@@ -13443,6 +13443,13 @@ class QaGateTests(unittest.TestCase):
             self.assertEqual(replay.delivered_link(first, 6, "reviewer"), 6)
             folder = _saved(root / "first", facts=facts, records=first, inputs=[_typed(first, "reviewer", [4, 5, 6])])
             self.assertEqual(replay.stale_request_never_typed(folder)[0], "pass")
+            typed_r1 = [*[r for r in chain if not (r["t"] == "out" and r["id"] == 3 and r["o"] == "dropped")],
+                        _out(3, "reviewer", "delivered", term="t4", turn=2, started=True), *delivered((4, 5))]
+            folder = _saved(root / "r1", facts=facts, records=typed_r1,
+                            inputs=[_typed(typed_r1, "reviewer", [3], line=2), _typed(typed_r1, "reviewer", [4, 5])])
+            status, reason, _ = replay.stale_request_never_typed(folder)   # R1 typed, no link delivered: a fail
+            self.assertEqual(status, "fail", reason)
+            self.assertIn("R1 #3 reached the reviewer", reason)
             nothing = [*chain, *delivered((4, 5))]
             self.assertIsNone(replay.delivered_link(nothing, 6, "reviewer"))
             folder = _saved(root / "none", facts=facts, records=nothing, inputs=[_typed(nothing, "reviewer", [4, 5])])
