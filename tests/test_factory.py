@@ -2664,7 +2664,7 @@ class ReplyIntentTests(TeamCase):
         with patch.object(factory, "wait_outcomes", wraps=factory.wait_outcomes) as wait:
             update, out = self.send(self.lead, "operator", "--no-wake", "--file", draft)
         wait.assert_not_called()
-        self.assertIn("@operator: stored as an update; it is typed with the next ordinary message to @operator", out)
+        self.assertIn("@operator: stored as an update; it is typed with the next ordinary message if it fits", out)
         self.assertEqual(self.log.read_box()[1].msgs[update]["text"], "update")
         self.serve()
         self.assertEqual(self.inputs(self.operator, None), [])

@@ -4114,7 +4114,7 @@ def cmd_say(args):
             verb = "gets" if len(waking) == 1 else "get"
             print(f"--no-wake only defers the operator's copy: {members} {verb} message {ident} as an ordinary message")
     if defer:
-        print(f"@{operator}: stored as an update; it is typed with the next ordinary message to @{operator}")
+        print(f"@{operator}: stored as an update; it is typed with the next ordinary message if it fits")
     if not waking:
         return
     timeout = SAY_WAIT
