@@ -809,7 +809,15 @@ def compare(old, new, out=print):
 
 # ---------------------------------------------------------------- command line
 
+def clear_git_environment():
+    """No inherited GIT_* variable may point Git elsewhere: the candidate's checks, and every child the run starts
+    (unit, rehearse, live, e2e, replay and their fixture writes), work on the paths they name."""
+    for key in [key for key in os.environ if key.startswith("GIT_")]:
+        del os.environ[key]
+
+
 def main(argv=None):
+    clear_git_environment()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list")

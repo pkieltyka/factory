@@ -127,6 +127,27 @@ def session_owners(sources, values, operator_harness, real):
     return owners
 
 
+def read_settled(path, settle=1.0):
+    """A file's bytes from one read, re-read once after settle seconds when its last record is partial (an append in
+    progress). What comes back is used whole: for its hash and for what is parsed from it."""
+    data = pathlib.Path(path).read_bytes()
+    if data and not data.endswith(b"\n"):
+        time.sleep(settle)
+        data = pathlib.Path(path).read_bytes()
+    return data
+
+
+def parse_jsonl(data):
+    """Each line as a record, or None where it is not a whole JSON record (a partial tail included)."""
+    rows = []
+    for line in data.decode(errors="replace").splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            rows.append(None)
+    return rows
+
+
 def read_jsonl(path):
     rows = []
     for line in pathlib.Path(path).read_text(errors="replace").splitlines():
@@ -450,10 +471,21 @@ class Replay:
         return found[0].parent if found else None
 
     def log_bytes(self):
+        """The log's whole records now, for a precondition: a partial last record is the keeper mid-write."""
+        return self.log_read(settle=0)[0]
+
+    def log_read(self, settle=1.0):
+        """(the log's whole records, how many bytes of an incomplete last record were dropped), from one read. A
+        partial tail gets one re-read after settle seconds, for an append still being written; one still partial (a
+        writer that died mid-record) is reported, never silently taken as the end of the log."""
         state = self.state_dir()
         path = state / "log.jsonl" if state else None
-        data = path.read_bytes() if path and path.exists() else b""
-        return data[:data.rfind(b"\n") + 1]           # whole records only
+        for attempt in (0, 1):
+            data = path.read_bytes() if path and path.exists() else b""
+            cut = data.rfind(b"\n") + 1
+            if cut == len(data) or attempt or not settle:
+                return data[:cut], len(data) - cut
+            time.sleep(settle)
 
     def terminals(self):
         rows = []
@@ -486,7 +518,7 @@ class Replay:
     def snapshot(self, label):
         folder = self.out / f"snap-{time.strftime('%H%M%S', time.gmtime())}-{label}"
         folder.mkdir()
-        data = self.log_bytes()
+        data, tail = self.log_read()
         (folder / "log.jsonl").write_bytes(data)
         state = self.state_dir()
         if state and (state / "team.json").exists():
@@ -514,10 +546,10 @@ class Replay:
                 text = self.team.qa.rpc("terminal.read", {"terminal": row["address"], "lines": 0}).get("text", "")
                 (folder / f"screen-{row['member'] or row['kind'] or 'other'}-{row['address']}.txt").write_text(text)
         facts = {"label": label, "folder": folder.name, "log_offset": len(data),
-                 "log_sha256": hashlib.sha256(data).hexdigest(), "terminals": rows, **work,
+                 "log_sha256": hashlib.sha256(data).hexdigest(), "tail_incomplete": tail, "terminals": rows, **work,
                  "pending": self.outcomes(data)["pending"]}
         self.record("events.jsonl", {"event": "snapshot", **{k: facts[k] for k in ("label", "folder", "log_offset",
-                                                                                   "log_sha256")}})
+                                                                                   "log_sha256", "tail_incomplete")}})
         return facts
 
     def codex_config(self):
@@ -585,12 +617,13 @@ class Replay:
                                 team.real)
         for index, (harness, path) in enumerate(sources):
             try:
-                data = path.read_bytes()
+                data = read_settled(path)
             except OSError:
                 continue
+            rows = parse_jsonl(data)                  # the same bytes as the hash: one capture
             files.append({"harness": harness, "original": str(path), "bytes": len(data), "sha256": sha256(data),
-                          "member": owners[index]})
-            for number, row in enumerate(read_jsonl(path), 1):
+                          "member": owners[index], "unreadable_lines": sum(row is None for row in rows)})
+            for number, row in enumerate(rows, 1):
                 if not isinstance(row, dict):
                     continue
                 text = row.get("text") if harness == "fixture" else self.live._user_text(row)
@@ -619,7 +652,7 @@ class Replay:
         if "codex_config_before" in self.manifest:
             self.manifest["codex_config_after"] = self.codex_config()
         failed, observed = self.live.split_seen(team.qa.installed_seen([team.dir], team.harness_of))
-        self.manifest.update(cutoff={k: cutoff[k] for k in ("folder", "log_offset", "log_sha256")},
+        self.manifest.update(cutoff={k: cutoff[k] for k in ("folder", "log_offset", "log_sha256", "tail_incomplete")},
                              transcripts=files, installed_factory_run=failed, installed_factory_observed=observed)
         self.save()
         self.archived = True
@@ -967,12 +1000,13 @@ class Saved:
             [x for x in read_jsonl(self.folder / "events.jsonl") if x] if (self.folder / "events.jsonl").exists() else [])
             if e.get("event") == "snapshot" and e.get("folder")}
         self.records = (self._log(self.folder / cutoff["folder"] / "log.jsonl", cutoff.get("log_offset"),
-                                  cutoff.get("log_sha256"), required=True) if cutoff.get("folder") else None)
+                                  cutoff.get("log_sha256"), required=True, tail=cutoff.get("tail_incomplete"))
+                        if cutoff.get("folder") else None)
         self.inputs = self._json("inputs.json")
         self.events = [e for e in read_jsonl(self.folder / "events.jsonl") if e] if (
             self.folder / "events.jsonl").exists() else []
 
-    def _log(self, path, length=None, digest=None, *, required=False):
+    def _log(self, path, length=None, digest=None, *, required=False, tail=None):
         """A saved log's records, or None (with the reason kept) when it is absent, differs from the byte length and
         SHA-256 the run recorded for it, or any line cannot be read: a readable prefix is never taken as proof that
         nothing came after it. required: the cutoff, whose length and digest the manifest must hold."""
@@ -982,6 +1016,13 @@ class Saved:
             return None
         if required and (type(length) is not int or not isinstance(digest, str)):
             self.unreadable = f"{path.parent.name}/log.jsonl has no recorded length and SHA-256 to check it against"
+            return None
+        if type(tail) is not int:
+            self.unreadable = f"{path.parent.name}/log.jsonl has no record of whether the run's log ended whole"
+            return None
+        if tail:
+            self.unreadable = (f"{path.parent.name}/log.jsonl: the run's log ended in an incomplete record ({tail} "
+                               "bytes), so what came after the saved records is unknown")
             return None
         if length is not None and (len(raw) != length or (digest is not None and sha256(raw) != digest)):
             self.unreadable = (f"{path.parent.name}/log.jsonl is not the log the run recorded "
@@ -1026,7 +1067,8 @@ class Saved:
         if not recorded or type(recorded.get("log_offset")) is not int:
             self.unreadable = f"{folder.name}/log.jsonl has no snapshot event recording its length"
             return None
-        return self._log(folder / "log.jsonl", recorded["log_offset"], recorded.get("log_sha256"))
+        return self._log(folder / "log.jsonl", recorded["log_offset"], recorded.get("log_sha256"),
+                         tail=recorded.get("tail_incomplete"))
 
     def snap_terminals(self, label):
         folder = self.snapshot(label)
@@ -1131,6 +1173,10 @@ def lacks(s, needs):
             if harness and any(t.get("member") is None and t.get("harness") == harness
                                for t in s.manifest.get("transcripts") or ()):
                 return f"an unidentified {harness} session could be {recipient}'s"
+            torn = [t.get("original") for t in s.manifest.get("transcripts") or () if t.get("member") == recipient
+                    and not (type(t.get("unreadable_lines")) is int and t["unreadable_lines"] == 0)]
+            if torn:      # a line that cannot be read may hold an input: it can be neither counted nor excluded
+                return f"{recipient}'s session transcript has lines that could not be read: {torn}"
             own = s.own(recipient)
             if not own:
                 return f"no recorded input from {recipient}'s own sessions: its session was not identified"
@@ -1677,7 +1723,15 @@ def pinned(candidate, sha, *, rehearsal=False):
     return head
 
 
+def clear_git_environment():
+    """No inherited GIT_* variable may point Git elsewhere: every read of the candidate, every fixture write and every
+    child the run starts works on the paths it names."""
+    for key in [key for key in os.environ if key.startswith("GIT_")]:
+        del os.environ[key]
+
+
 def main(argv=None):
+    clear_git_environment()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list")

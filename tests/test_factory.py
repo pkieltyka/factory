@@ -12715,9 +12715,9 @@ def _saved(root, *, facts, records, inputs=None, events=(), snapshots=None, stop
         (folder / "terminals.json").write_text(json.dumps(terminals))
         (folder / "work.json").write_text(json.dumps(work))
         snapshot_events.append({"event": "snapshot", "label": label, "folder": folder.name, "log_offset": len(snap),
-                                "log_sha256": hashlib.sha256(snap).hexdigest()})
+                                "log_sha256": hashlib.sha256(snap).hexdigest(), "tail_incomplete": 0})
     manifest = {"facts": facts, "cutoff": {"folder": cutoff.name, "log_offset": len(data),
-                                           "log_sha256": hashlib.sha256(data).hexdigest()},
+                                           "log_sha256": hashlib.sha256(data).hexdigest(), "tail_incomplete": 0},
                 "formation": {"operator": {"harness": "claude"}, "members": {
                     "lead-dev": {"harness": "codex"}, "reviewer": {"harness": "codex"}, "pm": {"harness": "pi"}}}}
     if stopped:
@@ -12727,6 +12727,16 @@ def _saved(root, *, facts, records, inputs=None, events=(), snapshots=None, stop
         (root / "inputs.json").write_text(json.dumps(inputs))
     (root / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in [*events, *snapshot_events]))
     return root
+
+
+def _outside_checkouts():
+    """A writable place that is neither under /tmp nor in a checkout, wherever this checkout lives, or None."""
+    for base in (pathlib.Path.home() / ".cache", pathlib.Path.home(), qa.ROOT.parent):
+        base = base.resolve()
+        if (base.is_dir() and os.access(base, os.W_OK) and pathlib.Path("/tmp") not in (base, *base.parents)
+                and qa.ROOT.resolve() not in (base, *base.parents)):
+            return base
+    return None
 
 
 def _append_cutoff(folder, records):
@@ -13327,10 +13337,11 @@ class QaGateTests(unittest.TestCase):
             manifest = json.loads((quoted / "manifest.json").read_text())
             (quoted / "inputs.json").write_text(json.dumps(own))
             formation = {"operator": {"harness": "claude"}, "members": {"lead-dev": {"harness": "codex"}}}
-            for transcripts, expected in (([{"harness": "codex", "member": "lead-dev"},
-                                            {"harness": "claude", "member": None}], "pass"),
-                                          ([{"harness": "codex", "member": "lead-dev"},
-                                            {"harness": "codex", "member": None}], "not_run")):
+            known = {"harness": "codex", "member": "lead-dev", "unreadable_lines": 0}
+            for transcripts, expected in (([known, {"harness": "claude", "member": None, "unreadable_lines": 0}],
+                                           "pass"),
+                                          ([known, {"harness": "codex", "member": None, "unreadable_lines": 0}],
+                                           "not_run")):
                 with self.subTest(transcripts=transcripts):
                     (quoted / "manifest.json").write_text(json.dumps({**manifest, "formation": formation,
                                                                        "transcripts": transcripts}))
@@ -13406,6 +13417,148 @@ class QaGateTests(unittest.TestCase):
             status, reason, _ = replay.w1_dropped_w2_once(folder)
             self.assertEqual((status, reason),
                              ("not_run", "the manifest records no formation, so no session can be matched to a harness"))
+
+    def test_a_transcript_with_a_torn_record_leaves_its_member_unproved(self):
+        """@reviewer and @architect-2: complete covered inputs, then a second input for #5 cut short, through the real
+        reader and archive. The torn line is recorded, and QA-035 is not_run instead of the pass the readable prefix
+        would give. A tail that completes on the one re-read is read whole, and the second #5 then fails QA-035."""
+        def archive(root, tail, settle=None):
+            folder = self._stale(root / "evidence")
+            records = [json.loads(line) for line in next(folder.glob("snap-*-cutoff")).joinpath("log.jsonl")
+                       .read_text().splitlines()]
+            msgs = {r["id"]: r for r in records if r["t"] == "msg"}
+            first = "\n".join(factory.pane_message(msgs[i], "reviewer") for i in (4, 5, 6))
+            again = json.dumps({"type": "user", "message": {"role": "user",
+                                                            "content": factory.pane_message(msgs[5], "reviewer")}})
+            transcript = root / "rollout-thread-rv01.jsonl"
+            transcript.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": first}}) + "\n"
+                                  + (again + "\n" if tail == "whole" else again[:-8]))
+            out = root / "out"
+            out.mkdir()
+            driver = replay.Replay.__new__(replay.Replay)
+            driver.out, driver.archived, driver.facts, driver.manifest = out, False, {}, {}
+            driver.lock, driver.report = threading.Lock(), types.SimpleNamespace(data={})
+            driver.session_values = lambda: {"reviewer": {"thread-rv01"}}
+            (root / "team" / "work").mkdir(parents=True)
+            driver.team = types.SimpleNamespace(real=True, dir=root / "team", work=root / "team" / "work",
+                                                script=factory.SCRIPT, operator_harness="claude",
+                                                qa=types.SimpleNamespace(installed_seen=lambda roots, h: []),
+                                                harness_of=None)
+            driver.live = types.SimpleNamespace(
+                qa_transcripts=lambda roots, labelled: [("codex", transcript)], _user_text=live._user_text,
+                tool_calls=lambda data: [], factory_module=lambda script: factory, split_seen=lambda seen: ([], []))
+            log = "".join(json.dumps(r) + "\n" for r in records).encode()
+
+            def finish(seconds):
+                with transcript.open("a") as stream:
+                    stream.write(again[-8:] + "\n")
+            with (patch.object(replay.Replay, "snapshot", return_value={"folder": "snap-cutoff", "log_offset": 1,
+                                                                        "log_sha256": "x", "tail_incomplete": 0}),
+                  patch.object(replay.Replay, "log_bytes", return_value=log), patch.object(replay, "git", return_value=""),
+                  patch.object(replay.time, "sleep", side_effect=finish if settle else None)):
+                driver.archive()
+            manifest = json.loads((out / "manifest.json").read_text())
+            (folder / "inputs.json").write_text((out / "inputs.json").read_text())
+            saved = json.loads((folder / "manifest.json").read_text())
+            (folder / "manifest.json").write_text(json.dumps({**saved, "transcripts": manifest["transcripts"]}))
+            return manifest["transcripts"][0], folder
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            entry, folder = archive(root / "whole", "whole")
+            self.assertEqual((entry["member"], entry["unreadable_lines"]), ("reviewer", 0))
+            self.assertEqual(replay.keeper_restart_repeats_nothing(folder)[0], "fail")      # #5 typed twice
+            entry, folder = archive(root / "torn", "torn")
+            self.assertEqual(entry["unreadable_lines"], 1)
+            status, reason, _ = replay.keeper_restart_repeats_nothing(folder)
+            self.assertEqual(status, "not_run")
+            self.assertIn("reviewer's session transcript has lines that could not be read", reason)
+            entry, folder = archive(root / "settled", "torn", settle=True)
+            self.assertEqual(entry["unreadable_lines"], 0)
+            self.assertEqual(replay.keeper_restart_repeats_nothing(folder)[0], "fail")
+
+    def test_main_clears_an_inherited_git_environment(self):
+        """@reviewer: with GIT_DIR and GIT_WORK_TREE at a clean B, a dirty A named as the candidate is still A; and
+        a child qa.py starts sees no GIT_* variable."""
+        outside = _outside_checkouts()
+        if outside is None:
+            self.skipTest("no writable folder outside /tmp and the checkout")
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        with tempfile.TemporaryDirectory(dir=outside) as directory:
+            root = pathlib.Path(directory)
+            heads = {}
+            for name in ("a", "b"):
+                repo = root / name
+                subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=clean)
+                for args in (("config", "user.name", "qa"), ("config", "user.email", "qa@example.invalid"),
+                             ("commit", "-q", "--allow-empty", "-m", name), ("checkout", "-q", "--detach")):
+                    subprocess.run(["git", "-C", str(repo), *args], check=True, env=clean)
+                heads[name] = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
+                                             text=True, check=True, env=clean).stdout.strip()
+            (root / "a" / "stray.txt").write_text("untracked")
+            pointed = {"GIT_DIR": str(root / "b" / ".git"), "GIT_WORK_TREE": str(root / "b")}
+            with patch.dict(os.environ, pointed):
+                with self.assertRaisesRegex(SystemExit, f"refused: the candidate is at {heads['a']}, not {heads['b']}"):
+                    qa.main(["run", "--real", "--candidate", str(root / "a"), "--sha", heads["b"],
+                             "--evidence", str(root / "evidence"), "--results", str(root / "results")])
+                self.assertFalse(any(k.startswith("GIT_") for k in os.environ))
+            with patch.dict(os.environ, pointed), self.assertRaisesRegex(SystemExit, "not clean"):
+                replay.main(["run", "replace-chain", "--candidate", str(root / "a"), "--sha", heads["a"],
+                             "--out", str(root / "out")])
+            seen = []
+
+            def child(command, **kwargs):
+                seen.append(sorted(k for k in os.environ if k.startswith("GIT_")))
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps({}), stderr="")
+            with (patch.dict(os.environ, pointed), patch.object(qa.subprocess, "run", side_effect=child),
+                  contextlib.redirect_stdout(io.StringIO())):
+                qa.main(["run", "--fake", "--only", "QA-001", "--evidence", str(root / "fake"),
+                         "--results", str(root / "results")])
+            self.assertTrue(seen)
+            self.assertEqual(seen[0], [])
+
+    def test_a_source_log_with_an_incomplete_tail_is_never_taken_as_whole(self):
+        """@reviewer: a Factory crash mid-append leaves a partial last record in the team's log. The driver reports
+        the tail it could not read instead of dropping it, and a snapshot so recorded makes its rows not_run."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            state = root / "state"
+            state.mkdir()
+            whole = (json.dumps(_msg(3, "operator", ["lead-dev"], "A")[0]) + "\n").encode()
+            (state / "log.jsonl").write_bytes(whole + b'{"t": "out", "id": 3, "to": "lead-dev", "o": "deliv')
+            driver = replay.Replay.__new__(replay.Replay)
+            driver.state_dir = lambda: state
+            with patch.object(replay.time, "sleep"):
+                data, tail = driver.log_read()
+            self.assertEqual((data, tail), (whole, len(b'{"t": "out", "id": 3, "to": "lead-dev", "o": "deliv')))
+            calls = []
+
+            def finish(seconds):                       # an append still in progress completes on the one re-read
+                calls.append(seconds)
+                with (state / "log.jsonl").open("ab") as stream:
+                    stream.write(b'ered"}\n')
+            with patch.object(replay.time, "sleep", side_effect=finish):
+                data, tail = driver.log_read()
+            self.assertEqual((tail, calls), (0, [1.0]))
+            with patch.object(replay.time, "sleep", side_effect=AssertionError("a precondition read never waits")):
+                (state / "log.jsonl").write_bytes(whole + b'{"partial')
+                self.assertEqual(driver.log_bytes(), whole)
+            self.assertTrue(data.endswith(b'ered"}\n'))
+            folder = self._stale(root / "s", twice=True)
+            self.assertEqual(replay.keeper_restart_repeats_nothing(folder)[0], "fail")
+            log = next(folder.glob("snap-*-cutoff")) / "log.jsonl"
+            prefix = "".join(line + "\n" for line in log.read_text().splitlines()[:-1]).encode()
+            log.write_bytes(prefix)                    # the driver saved only the whole records it could read
+            manifest = json.loads((folder / "manifest.json").read_text())
+            manifest["cutoff"].update(log_offset=len(prefix), log_sha256=hashlib.sha256(prefix).hexdigest(),
+                                      tail_incomplete=40)
+            (folder / "manifest.json").write_text(json.dumps(manifest))
+            status, reason, _ = replay.keeper_restart_repeats_nothing(folder)
+            self.assertEqual(status, "not_run")
+            self.assertIn("ended in an incomplete record (40 bytes)", reason)
+            del manifest["cutoff"]["tail_incomplete"]
+            (folder / "manifest.json").write_text(json.dumps(manifest))
+            self.assertIn("no record of whether the run's log ended whole",
+                          replay.keeper_restart_repeats_nothing(folder)[1])
 
     def test_an_unreadable_log_line_is_not_run_and_other_rows_stand(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -13631,7 +13784,7 @@ class QaGateTests(unittest.TestCase):
                 tool_calls=lambda data: [], factory_module=lambda script: factory, split_seen=lambda seen: ([], []))
             log = "".join(json.dumps(r) + "\n" for r in records).encode()
             with (patch.object(replay.Replay, "snapshot", return_value={"folder": "snap-cutoff", "log_offset": 1,
-                                                                        "log_sha256": "x"}),
+                                                                        "log_sha256": "x", "tail_incomplete": 0}),
                   patch.object(replay.Replay, "log_bytes", return_value=log),
                   patch.object(replay, "git", return_value="")):
                 driver.archive()
