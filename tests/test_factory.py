@@ -12955,7 +12955,7 @@ class QaGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = pathlib.Path(directory)
             (folder / "e2e").mkdir()
-            (folder / "e2e" / "result.json").write_text(json.dumps({"rows": rows}))
+            (folder / "e2e" / "result.json").write_text(json.dumps({"status": "pass", "rows": rows}))
             snapshot = json.dumps(e2e.evidence_snapshot(sample), allow_nan=False)
             (folder / "e2e" / "evidence.json").write_text(snapshot)
             digest = hashlib.sha256(snapshot.encode()).hexdigest()
@@ -12966,7 +12966,25 @@ class QaGateTests(unittest.TestCase):
             (folder / "e2e" / "evidence.json").write_text(json.dumps(removed))
             self.assertEqual(qa.judge_e2e(e2e_check, folder)["verdict"], "not_run")
             (folder / "e2e" / "evidence.json").write_text(snapshot)
-            (folder / "e2e" / "result.json").write_text(json.dumps({"rows": rows[1:]}))
+            for overall, detail, expected in (("fail", "an installed Factory script was run in a QA transcript", "fail"),
+                                              ("not_run", "the GitHub workspace needs gh", "not_run"),
+                                              (None, None, "not_run"), ("running", None, "not_run")):
+                with self.subTest(overall=overall):
+                    (folder / "e2e" / "result.json").write_text(json.dumps({"status": overall, "detail": detail,
+                                                                             "rows": rows}))
+                    row = qa.judge_e2e(e2e_check, folder)
+                    self.assertEqual(row["verdict"], expected)
+                    if detail:
+                        self.assertIn(detail, row["reason"])
+            failing = replace(sample, ci_count=0)
+            failing_snapshot = json.dumps(e2e.evidence_snapshot(failing), allow_nan=False)
+            (folder / "e2e" / "evidence.json").write_text(failing_snapshot)
+            (folder / "e2e" / "result.json").write_text(json.dumps({"status": "pass", "rows": e2e.judge(failing)}))
+            self.assertIn("status is pass but its rows are not", qa.judge_e2e(e2e_check, folder)["reason"])
+            (folder / "e2e" / "result.json").write_text(json.dumps({"status": "fail", "rows": e2e.judge(failing)}))
+            self.assertEqual(qa.judge_e2e(e2e_check, folder)["verdict"], "fail")
+            (folder / "e2e" / "evidence.json").write_text(snapshot)
+            (folder / "e2e" / "result.json").write_text(json.dumps({"status": "pass", "rows": rows[1:]}))
             self.assertIn("differ", qa.judge_e2e(e2e_check, folder)["reason"])
             (folder / "e2e" / "evidence.json").unlink()
             self.assertEqual(qa.judge_e2e(e2e_check, folder)["verdict"], "not_run")

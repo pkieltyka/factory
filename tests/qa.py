@@ -356,11 +356,18 @@ def judge_e2e(check, folder, expected_sha=None):
     failed = [r for r in rows if r["status"] not in ("pass", "measured")]
     refs = [f"evidence.json sha256 {digest}",
             *(f"{r['name']}{' ' + r['item'] if r.get('item') else ''}: {r['status']}" for r in rows)]
+    # The run's overall status can fail outside its rows (an installed Factory seen, a sampler error): it is never
+    # promoted, and one that disagrees with the rows is not evidence of either.
+    overall, detail = saved.get("status"), saved.get("detail")
+    if overall not in ("pass", "fail", "not_run"):
+        return verdict(check, "not_run", f"no saved overall status ({overall!r})", refs=refs, evidence=folder)
+    if overall != "pass":
+        return verdict(check, overall, f"the run's status is {overall}: {detail or 'no detail saved'}", refs=refs,
+                       evidence=folder)
     if not failed:
         return verdict(check, "pass", refs=refs, evidence=folder)
-    status = "fail" if any(r["status"] == "fail" for r in failed) else "not_run"
-    return verdict(check, status, "; ".join(f"{r['name']}: {r['status']}" for r in failed), refs=refs,
-                   evidence=folder)
+    return verdict(check, "not_run", "the run's status is pass but its rows are not: "
+                   + "; ".join(f"{r['name']}: {r['status']}" for r in failed), refs=refs, evidence=folder)
 
 
 def judge_replay(check, folder):
