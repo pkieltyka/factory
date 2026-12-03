@@ -5226,7 +5226,7 @@ class QuietTests(TeamCase):
         notes = self.quiet_notes()
         self.assertEqual(len(notes), 1)
         text = notes[0]["text"]
-        self.assertTrue(text.startswith("team quiet for 2m: nobody is working and nothing is waiting"))
+        self.assertEqual(text.splitlines()[0], "team quiet for 2m: nobody is working and nothing is waiting to be delivered.")
         self.assertIn("lead-dev idle", text)
         self.assertIn("Last received #1 from operator.", text)
         self.assertNotIn("may owe a reply", text)                      # a startup brief is outside reply tracking
@@ -5724,12 +5724,45 @@ class KeeperTests(TeamCase):
         self.keeper.tick()
         first, = self.inputs(operator, None)
         self.assertTrue(first.startswith("\n".join(self.wires(old, wake, recipient="operator"))))
-        self.assertIn(f"2 more messages (#{later} to #{newest})", first)
+        self.assertIn(f"1 more message (#{newest})", first)
+        self.assertNotIn(f"#{later}", first.partition("was waiting at this send")[0])
         self.assertEqual(self.outcome(wake, "operator")["o"], "delivered")
         self.assertEqual(self.outcome(newest, "operator")["o"], "sending")
         self.run_jobs()
         _, second = self.inputs(operator, None)
         self.assertEqual(second, "\n".join(self.wires(later, newest, recipient="operator")))
+
+    @fake_only
+    def test_steering_operator_overflow_notice_only_names_waiting_updates(self):
+        operator, _ = self.terminal("operator", kind="operator")
+        self.fake.set_status(operator, "idle", app="claude-code")
+        for body in ("short update", "u" * 8000):
+            with self.subTest(size=len(body)):
+                update = self.add("operator", body, no_wake=True)
+                anchor = self.add("operator", "a" * 1000)
+                later = self.add("operator", "second ordinary message")
+                previous = len(self.inputs(operator, None))
+                self.deliver()
+                wire = self.inputs(operator, None)[previous]
+                if len(body) < 8000:
+                    self.assertEqual(wire, "\n".join(self.wires(update, anchor, recipient="operator")))
+                else:
+                    self.assertIn(f"1 more message (#{update})", wire)
+                    self.assertNotIn(f"#{later}", wire)
+                    self.assertEqual(self.outcome(anchor, "operator")["missed"], [update])
+                self.deliver()
+                for ident in (update, anchor, later):
+                    self.assertEqual(self.outcome(ident, "operator")["o"], "delivered")
+
+    @fake_only
+    def test_keeper_note_carries_no_update(self):
+        operator, _ = self.terminal("operator", kind="operator")
+        update = self.add("operator", "waiting update", no_wake=True)
+        note = self.log.add("factory", ["operator"], "standalone note", kind="note")[0]
+        self.deliver()
+        self.assertEqual(self.inputs(operator, None), self.wires(note, recipient="operator"))
+        self.assertEqual(self.outcome(note, "operator")["o"], "delivered")
+        self.assertEqual(self.outcome(update, "operator")["o"], "queued")
 
     @fake_only
     def test_hold_at_claim_keeps_a_mixed_messages_member_copy_queued(self):
@@ -5812,13 +5845,15 @@ class KeeperTests(TeamCase):
         self.assertEqual(self.outcome(update, "operator")["why"], "busy")
         self.assertIn(f"#{update} missed its ride with #{anchor}: now ordinary", self.pane)
 
-        # Recover from the receipt and busy record. The next paste needs no other new ordinary message.
-        self.keeper.box = self.log.read_box()[1]
-        self.assertIn((update, "operator"), self.keeper.box.converted)
+        # A new keeper recovers from the receipt and later busy record.
+        replayed = self.log.read_box()[1]
+        self.assertIn((update, "operator"), replayed.converted)
+        self.keeper = factory.Keeper(self.state_dir, self.hc, self.clock, self.pane.append, self.jobs.append)
+        self.keeper.title_out = io.StringIO()
         self.fake.set_status(operator, "idle", app="codex")
         view = factory.team_view(self.hc, self.team)
-        quiet = {"meta": {"turns": {}, "deliveries": self.keeper.box.deliveries}}
-        self.assertFalse(factory.rearmed(quiet, view, self.keeper.box, self.cfg))
+        quiet = {"meta": {"turns": {}, "deliveries": replayed.deliveries}}
+        self.assertFalse(factory.rearmed(quiet, view, replayed, self.cfg))
         self.deliver()
         _, delivered = self.inputs(operator, None)
         self.assertEqual(delivered, self.wires(update, recipient="operator")[0])
@@ -5839,8 +5874,9 @@ class KeeperTests(TeamCase):
         self.assertNotIn("alpha update", wire)
         self.assertNotIn("beta update", wire)
         self.assertEqual(self.outcome(anchor, "operator")["missed"], updates)
-        self.keeper.box = self.log.read_box()[1]
-        self.assertEqual(self.keeper.box.converted, {(ident, "operator") for ident in updates})
+        self.assertEqual(self.log.read_box()[1].converted, {(ident, "operator") for ident in updates})
+        self.keeper = factory.Keeper(self.state_dir, self.hc, self.clock, self.pane.append, self.jobs.append)
+        self.keeper.title_out = io.StringIO()
         self.deliver()
         self.assertTrue(all(self.outcome(ident, "operator")["o"] == "delivered" for ident in updates))
 

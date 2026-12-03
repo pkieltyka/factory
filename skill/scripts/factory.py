@@ -2342,14 +2342,15 @@ def batch_prefix(messages, recipient, lead=lambda msg: (), *, updates=(), limit=
         selected, waiting = messages[:count], messages[count:]
         riders = updates if any(msg["kind"] == "say" for msg in selected) else ()
         candidates = [msg for msg in riders if not waiting or msg["id"] < waiting[0]["id"]]
+        overflow = waiting if limit is None else ()  # steering sends one ordinary message per tick
         size = ordinary_sizes[count - 1]
-        notice = overflow_notice(recipient, waiting, riders)
+        notice = overflow_notice(recipient, overflow, riders)
         fits, ridden = size + bool(notice) + len(notice.encode("utf-8")) <= BATCH_BYTES, 0
         for n, update in enumerate(candidates, 1):
             size += 1 + len(pane_message(update, recipient, lead(update)).encode("utf-8"))
             if size > BATCH_BYTES:
                 break
-            footer = overflow_notice(recipient, waiting, riders[n:])
+            footer = overflow_notice(recipient, overflow, riders[n:])
             if size + bool(footer) + len(footer.encode("utf-8")) <= BATCH_BYTES:
                 fits, ridden, notice = True, n, footer
         # Keep the first ordinary envelope intact even when it and its notice exceed the grouping budget.
