@@ -531,6 +531,36 @@ def judge_folder(folder, checks, mode):
     return rows
 
 
+def write_new(path, data):
+    """Create path (O_EXCL): an existing file, whatever it is, is never replaced."""
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        raise SystemExit(f"{path} already exists: a re-judge writes only a new file") from None
+    with os.fdopen(descriptor, "w") as stream:
+        stream.write(json.dumps(data, indent=1) + "\n")
+
+
+def refuse_run_files(out, folder):
+    """A re-judge never writes over the run's own result file or anything in its evidence folder, by any path that
+    names them (a symlink, a relative path, a hard link)."""
+    out, folder = pathlib.Path(out), pathlib.Path(folder).resolve()
+    target = out.resolve()
+    if target == folder or folder in target.parents:
+        raise SystemExit(f"--out must be outside the run's evidence folder {folder}")
+    try:
+        result = json.loads((folder / "run.json").read_text()).get("result")
+    except (OSError, ValueError):
+        result = None
+    if result:
+        own = pathlib.Path(result)
+        same = target == own.resolve()
+        if not same and out.exists() and own.exists():
+            same = os.path.samefile(out, own)
+        if same:
+            raise SystemExit(f"--out names the run's own result file {own}: a re-judge never writes over it")
+
+
 def judge_saved(folder, checks, *, current=False):
     """A saved run judged again: (rows, mode, the run's recorded hashes, the files that differ now). Only the rows the
     run selected are judged. By default its rows are judged only by the files that judged it: with any of them
@@ -673,7 +703,7 @@ def default_evidence(ident):
 
 def results_folder(given, candidate):
     """Where a run writes its result file: never inside the candidate, whose checks need it clean all run long."""
-    path = pathlib.Path(given).resolve() if given else state_base() / "results"
+    path = (pathlib.Path(given) if given else state_base() / "results").resolve()   # one rule for both
     candidate = pathlib.Path(candidate).resolve()
     if path == candidate or candidate in path.parents:
         raise SystemExit(f"results must be written outside the candidate checkout, not {path}")
@@ -914,14 +944,16 @@ def main(argv=None):
     if args.command == "run":
         return rehearse(args) if args.rehearse else run(args, checks)
     if args.command == "judge":
+        if args.out:
+            refuse_run_files(args.out, args.folder)
         rows, mode, recorded, differ = judge_saved(args.folder, checks, current=args.current)
         if args.current:
             print(f"judged with the current files, not the run's: {', '.join(differ) or 'none differ'}")
         print_rows(rows)
         if args.out:
-            write_result(pathlib.Path(args.out), {"judged": str(args.folder), "mode": mode, "current": args.current,
-                                                   "rows": rows, "run_hashes": recorded,
-                                                   "current_hashes": runner_hashes(ROOT)})
+            write_new(pathlib.Path(args.out), {"judged": str(args.folder), "mode": mode, "current": args.current,
+                                               "rows": rows, "run_hashes": recorded,
+                                               "current_hashes": runner_hashes(ROOT)})
         code, line = gate(rows, mode)
         print(line)
         return code

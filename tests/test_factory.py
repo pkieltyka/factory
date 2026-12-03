@@ -13017,6 +13017,45 @@ class QaGateTests(unittest.TestCase):
             self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
             self.assertEqual(result.read_text(), '{"rows": []}\n')
 
+    def test_judge_never_writes_over_the_runs_own_files(self):
+        """@reviewer: --out naming the run's result (directly, by symlink, relatively or by hard link) or anything in
+        its evidence folder is refused before anything is written; a separate output succeeds."""
+        check = _qa_check(id="QA-001", by="unit", test="A.t")
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            folder, results = root / "evidence", root / "results"
+            folder.mkdir()
+            results.mkdir()
+            result = results / "sha-fake-r1.json"
+            result.write_text("SENTINEL\n")
+            qa.write_result(folder / "unit.json", {"A.t": {"status": "pass"}})
+            qa.write_result(folder / "run.json", {"mode": "fake", "checks": ["QA-001"], "result": str(result),
+                                                  "hashes": {**qa.runner_hashes(), "qa.toml": "0" * 64}})
+            (root / "alias.json").symlink_to(result)
+            os.link(result, root / "hard.json")
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                for target in (str(result), str(root / "alias.json"), "results/sha-fake-r1.json", str(root / "hard.json"),
+                               str(folder / "judged.json"), str(folder)):
+                    with self.subTest(target=target), self.assertRaises(SystemExit), \
+                            patch.object(qa, "load", return_value=[check]), patch.object(qa, "validate"), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        qa.main(["judge", str(folder), "--current", "--out", target])
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(result.read_text(), "SENTINEL\n")
+            self.assertFalse((folder / "judged.json").exists())
+            with (patch.object(qa, "load", return_value=[check]), patch.object(qa, "validate"),
+                  contextlib.redirect_stdout(io.StringIO())):
+                self.assertEqual(qa.main(["judge", str(folder), "--current", "--out", str(root / "judged.json")]), 0)
+            self.assertEqual(json.loads((root / "judged.json").read_text())["rows"][0]["verdict"], "pass")
+            self.assertEqual(result.read_text(), "SENTINEL\n")
+            with (patch.object(qa, "load", return_value=[check]), patch.object(qa, "validate"),
+                  contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "already exists")):
+                qa.main(["judge", str(folder), "--current", "--out", str(root / "judged.json")])   # never replaced
+            self.assertEqual(json.loads((root / "judged.json").read_text())["rows"][0]["verdict"], "pass")
+
     def test_results_go_beside_the_evidence_never_into_the_candidate(self):
         with patch.dict(os.environ, {"XDG_STATE_HOME": "/state"}):
             self.assertEqual(qa.results_folder(None, qa.ROOT), pathlib.Path("/state/factory-qa/results"))
@@ -13024,6 +13063,14 @@ class QaGateTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "outside the candidate checkout"):
             qa.results_folder(str(qa.ROOT / "tests" / "qa-results"), qa.ROOT)
         self.assertEqual(qa.results_folder("/elsewhere/results", qa.ROOT), pathlib.Path("/elsewhere/results"))
+        with tempfile.TemporaryDirectory() as directory:            # @reviewer: a state folder linked into the candidate
+            candidate = pathlib.Path(directory) / "candidate"
+            (candidate / "inside").mkdir(parents=True)
+            state = pathlib.Path(directory) / "state"
+            state.symlink_to(candidate / "inside")
+            with patch.dict(os.environ, {"XDG_STATE_HOME": str(state)}), \
+                    self.assertRaisesRegex(SystemExit, "outside the candidate checkout"):
+                qa.results_folder(None, candidate)
 
     def test_compare_prints_changes_in_file_order(self):
         old = {"mode": "real", "rows": [{"id": i, "verdict": "pass", "observed": False} for i in ("QA-001", "QA-060")]}
