@@ -68,7 +68,7 @@ A row may add `observed = true`: it is reported and compared, and never counts t
 2. **Assertions are functions beside them:** `(evidence) -> (verdict, reason, references)`, reading only the evidence folder.
 3. **The archive stops copying transcripts**, as above.
 
-`tests/live.py` is not changed, and `tests/e2e.py` only gains `--evidence-json`; the runner starts them as subprocesses and reads the JSON they write. Folding the three drivers into one is left to #202's test side.
+`tests/live.py` is not changed. `tests/e2e.py` gains `--evidence-json`, and its file fixture pins the developer's worktree to `qa/lead-dev`, the branch `LocalEvidence` samples (#284 made `worktree = true` reusable across ticket branches). The runner starts both as subprocesses and reads the JSON they write. Folding the three drivers into one is left to #202's test side.
 
 ## First version
 

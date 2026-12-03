@@ -109,6 +109,24 @@ def match_envelopes(text, messages, header):
             "ambiguous": ambiguous}
 
 
+def session_owners(sources, values, operator_harness, real):
+    """The member each input file belongs to, or None when it cannot be told: a session value Factory recorded for
+    exactly one member names the file; the operator's is the one file of its harness left over; a rehearsal's fake
+    operator writes operator-input.jsonl."""
+    owners = []
+    for harness, path in sources:
+        if not real and path.name == "operator-input.jsonl":
+            owners.append("operator")
+            continue
+        hits = {member for member, found in values.items() for value in found if value and value in path.name}
+        owners.append(hits.pop() if len(hits) == 1 else None)
+    if real:
+        left = [n for n, (harness, _) in enumerate(sources) if owners[n] is None and harness == operator_harness]
+        if len(left) == 1:
+            owners[left[0]] = "operator"
+    return owners
+
+
 def read_jsonl(path):
     rows = []
     for line in pathlib.Path(path).read_text(errors="replace").splitlines():
@@ -562,12 +580,15 @@ class Replay:
             sources = list(self.live.qa_transcripts([team.dir], labelled=True))
         else:
             sources = [("fixture", path) for path in sorted(team.dir.glob("*-input*.jsonl"))]
+        owners = session_owners(sources, self.session_values(), getattr(team, "operator_harness", None),
+                                team.real)
         for index, (harness, path) in enumerate(sources):
             try:
                 data = path.read_bytes()
             except OSError:
                 continue
-            files.append({"harness": harness, "original": str(path), "bytes": len(data), "sha256": sha256(data)})
+            files.append({"harness": harness, "original": str(path), "bytes": len(data), "sha256": sha256(data),
+                          "member": owners[index]})
             for number, row in enumerate(read_jsonl(path), 1):
                 if not isinstance(row, dict):
                     continue
@@ -575,8 +596,8 @@ class Replay:
                 if not text or "[message " not in text:
                     continue
                 found = match_envelopes(text, messages, header)
-                inputs.append({"transcript": index, "harness": harness, "line": number, "length": len(text.encode()),
-                               "sha256": sha256(text), **found})
+                inputs.append({"transcript": index, "harness": harness, "member": owners[index], "line": number,
+                               "length": len(text.encode()), "sha256": sha256(text), **found})
             if harness in ("claude", "codex"):
                 lines = data.decode(errors="replace").splitlines()
                 for command, result in self.live.tool_calls(data.decode(errors="replace")):
@@ -601,6 +622,23 @@ class Replay:
                              transcripts=files, installed_factory_run=failed, installed_factory_observed=observed)
         self.save()
         self.archived = True
+
+    def session_values(self):
+        """{member: every session value Factory recorded for it} from sessions.jsonl, read only."""
+        values = {}
+        state = self.state_dir()
+        try:
+            lines = (state / "sessions.jsonl").read_text().splitlines() if state else []
+        except OSError:
+            lines = []
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and entry.get("member") and entry.get("value"):
+                values.setdefault(entry["member"], set()).add(str(entry["value"]))
+        return values
 
     def save(self):
         (self.out / "manifest.json").write_text(json.dumps(
@@ -969,14 +1007,20 @@ class Saved:
         except (OSError, ValueError):
             return None
 
+    def own(self, member):
+        """The recorded inputs of that member's own sessions: an envelope quoted in another session proves nothing."""
+        return [(n, item) for n, item in enumerate(self.inputs or ()) if item.get("member") == member]
+
     def typed(self, ident, to):
-        """[(input index, entry)] for every whole envelope of that copy in a recorded input."""
-        return [(n, e) for n, item in enumerate(self.inputs or ()) for e in item["entries"]
-                if e["id"] == ident and e["recipient"] == to]
+        """[(input index, entry)] for every whole envelope of that copy in an input of the recipient's own sessions."""
+        return [(n, e) for n, item in self.own(to) for e in item["entries"] if e["id"] == ident and e["recipient"] == to]
 
     def header_alone(self, ident, to):
-        return [n for n, item in enumerate(self.inputs or ()) for e in item["unmatched"]
-                if e["id"] == ident and e["recipient"] == to]
+        return [n for n, item in self.own(to) for e in item["unmatched"] if e["id"] == ident and e["recipient"] == to]
+
+    def require(self, needs):
+        """not_run's reason when the evidence needs names is absent, unreadable or inconsistent, else None."""
+        return lacks(self, needs)
 
     def missing(self, *keys):
         """not_run's reason when the run saved no log, or a step never recorded one of these facts."""
@@ -999,12 +1043,79 @@ def _whole_body(saved, ident, entry):
     return entry["body_sha256"] == sha256(body) and entry["body_length"] == len(body.encode())
 
 
+@dataclass(frozen=True)
+class Needs:
+    """The evidence an assertion rests on, checked before its predicate: anything missing, unreadable or
+    inconsistent makes the assertion not_run, so a negative or a pass is never certified from an absence."""
+    facts: tuple = ()          # step facts (message IDs, terminals)
+    snapshots: tuple = ()      # labels whose saved log must be readable
+    terminals: tuple = ()      # labels whose terminal records must be readable
+    work: tuple = ()           # labels whose saved work must name a progress file
+    events: tuple = ()         # event kinds the run must have recorded
+    inputs_for: tuple = ()     # recipients whose every delivered say must appear in a recorded input
+    all_inputs: bool = False   # every recipient that was delivered a say
+
+
+def lacks(s, needs):
+    """not_run's reason, or None when the declared evidence is all there."""
+    if s.records is None:
+        return "no saved log: the scenario did not reach its cutoff"
+    if why := s.missing(*needs.facts):
+        return why
+    for label in needs.snapshots:
+        if s.snap_records(label) is None:
+            return f"no readable {label} snapshot"
+    for label in needs.terminals:
+        if not s.snap_terminals(label):
+            return f"no terminal records in the {label} snapshot"
+    for label in needs.work:
+        if not ((s.snap_work(label) or {}).get("progress")):
+            return f"no progress file in the {label} snapshot"
+    kinds = {e.get("event") for e in s.events}
+    for kind in needs.events:
+        if kind not in kinds:
+            return f"the run recorded no {kind} event"
+    recipients = set(needs.inputs_for)
+    if needs.all_inputs:
+        recipients |= {r["to"] for r in s.records if r["t"] == "out" and r["o"] == "delivered"
+                       and (s.msg(r["id"]) or {}).get("kind") == "say"}
+    if recipients:
+        if s.inputs is None:
+            return "no saved inputs: no reader recorded what was typed"
+        for recipient in sorted(recipients):
+            delivered = {r["id"] for r in s.records if r["t"] == "out" and r["o"] == "delivered"
+                         and r["to"] == recipient and (s.msg(r["id"]) or {}).get("kind") == "say"}
+            own = s.own(recipient)
+            if not own:
+                return f"no recorded input from {recipient}'s own sessions: its session was not identified"
+            seen = {e["id"] for _, item in own for e in (*item["entries"], *item["unmatched"])
+                    if e["recipient"] == recipient}
+            if delivered - seen:
+                return (f"the recorded inputs do not cover {', '.join(f'#{i}' for i in sorted(delivered - seen))} "
+                        f"delivered to {recipient}: no reader covers that session")
+    return None
+
+
+def assertion(needs):
+    """An assertion over a saved evidence folder: its declared needs first, then its predicate over Saved."""
+    def wrap(predicate):
+        def judge(folder):
+            s = Saved(folder)
+            if ran := s.manifest.get("installed_factory_run"):
+                return _result("fail", f"an installed Factory script was run in this scenario: {ran}",
+                               ["manifest.installed_factory_run"])
+            if why := s.require(needs):
+                return _result("not_run", why)
+            return predicate(s)
+        judge.needs, judge.__name__, judge.__doc__ = needs, predicate.__name__, predicate.__doc__
+        return judge
+    return wrap
+
+
 # ---------------------------------------------------------------- assertions
 
-def stale_request_never_typed(folder):
-    s = Saved(folder)
-    if why := s.missing("R1", "N1", "N2", "NEW"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("R1", "N1", "N2", "NEW"), inputs_for=("reviewer",)))
+def stale_request_never_typed(s):
     r1, n1, n2, new = (s.facts[k] for k in ("R1", "N1", "N2", "NEW"))
     refs = [f"R1 #{r1}", f"N1 #{n1}", f"N2 #{n2}", f"new request #{new}"]
     if any(o["o"] == "delivered" for o in s.outcomes(r1, "reviewer")) or s.typed(r1, "reviewer") \
@@ -1014,11 +1125,9 @@ def stale_request_never_typed(folder):
         return _result("fail", f"R1 #{r1} ended {s.final(r1, 'reviewer')['o']}, not dropped", refs)
     if s.final(new, "reviewer")["o"] != "delivered":
         return _result("not_run", f"the new request #{new} was not delivered before the cutoff", refs)
-    if s.inputs is None:
-        return _result("not_run", "no saved inputs", refs)
     carrying = [n for n, _ in s.typed(new, "reviewer")]
     if not carrying:
-        return _result("not_run", "no recorded reviewer input holds the new request whole", refs)
+        return _result("fail", f"the new request #{new} was delivered but never typed whole", refs)
     item = s.inputs[carrying[0]]
     order = [e["id"] for e in item["entries"] if e["recipient"] == "reviewer"]
     if item["ambiguous"]:
@@ -1030,14 +1139,11 @@ def stale_request_never_typed(folder):
     return _result("pass", None, refs + [f"input line {item['line']} sha256 {item['sha256'][:12]}"])
 
 
-def keeper_restart_repeats_nothing(folder):
-    s = Saved(folder)
-    kills = [e for e in s.events if e.get("event") == "driver-killed-keeper"]
-    if s.records is None or not kills:
-        return _result("not_run", "no keeper was killed in this run")
-    killed = kills[0]["address"]
-    terminals = s.snap_terminals("cutoff") or []
-    keepers = [t["address"] for t in terminals if t.get("kind") == "keeper" and t.get("stage") == "live"]
+@assertion(Needs(events=("driver-killed-keeper",), terminals=("cutoff",), all_inputs=True))
+def keeper_restart_repeats_nothing(s):
+    killed = next(e for e in s.events if e.get("event") == "driver-killed-keeper")["address"]
+    keepers = [t["address"] for t in s.snap_terminals("cutoff") if t.get("kind") == "keeper"
+               and t.get("stage") == "live"]
     refs = [f"killed {killed}", f"live keepers at cutoff {keepers}"]
     if not keepers or killed in keepers:
         return _result("fail", "no new keeper was live at the cutoff", refs)
@@ -1047,66 +1153,80 @@ def keeper_restart_repeats_nothing(folder):
             delivered[rec["id"], rec["to"]] = delivered.get((rec["id"], rec["to"]), 0) + 1
     twice = sorted(key for key, count in delivered.items() if count > 1)
     typed = {}
-    for item in s.inputs or ():
+    for item in s.inputs:
         for e in item["entries"]:
-            typed[e["id"], e["recipient"]] = typed.get((e["id"], e["recipient"]), 0) + 1
+            if item.get("member") == e["recipient"]:
+                typed[e["id"], e["recipient"]] = typed.get((e["id"], e["recipient"]), 0) + 1
     twice += sorted(key for key, count in typed.items() if count > 1 and key not in twice)
     if twice:
         return _result("fail", f"typed or delivered twice: {twice}", refs)
-    return _result("pass", None, refs)
+    return _result("pass", None, refs + [f"{len(s.inputs)} recorded inputs cover every delivered say"])
 
 
-def held_through_cancel_and_resume(folder):
-    s = Saved(folder)
-    if why := s.missing("W1", "W2", "report", "lead_dev_terminal_before"):
-        return _result("not_run", why)
-    w1, w2 = s.facts["W1"], s.facts["W2"]
+def _progress_runs(s, label):
+    """{progress file: run headers} in a snapshot's saved work."""
+    progress = (s.snap_work(label) or {}).get("progress") or {}
+    return {path: len(entry.get("runs") or ()) for path, entry in progress.items() if isinstance(entry, dict)}
+
+
+@assertion(Needs(facts=("W1", "W2", "report", "lead_dev_terminal_before"),
+                 snapshots=("after-prompt-1", "after-prompt-2"), terminals=("after-prompt-2",),
+                 work=("before-prompt-1", "after-prompt-1", "after-prompt-2"), events=("launch",)))
+def held_through_cancel_and_resume(s):
+    w1, w2, old = s.facts["W1"], s.facts["W2"], s.facts["lead_dev_terminal_before"]
     refs = [f"W1 #{w1}", f"W2 #{w2}", f"report #{s.facts['report']}"]
     for label in ("after-prompt-1", "after-prompt-2"):
         records = s.snap_records(label)
-        if records is None:
-            return _result("not_run", f"no {label} snapshot", refs)
         for ident in (w1, w2):
             last = s.final(ident, "lead-dev", records)
             if (last["o"], last.get("why")) != ("queued", "held"):
                 return _result("fail", f"#{ident} was {last['o']} ({last.get('why')}) at {label}", refs)
-    runs = []
+    start = {path: runs for path, runs in _progress_runs(s, "before-prompt-1").items() if runs >= 1}
+    if not start:
+        return _result("not_run", "no run of task T was recorded before the stop", refs)
     for label in ("after-prompt-1", "after-prompt-2"):
-        work = s.snap_work(label) or {}
-        progress = work.get("progress") or {}
-        runs.append(sum(len(p.get("runs") or ()) for p in progress.values()))
-    if runs[1] > runs[0]:
-        return _result("fail", f"task T started again: {runs[0]} run headers, then {runs[1]}", refs)
-    return _result("pass", None, refs + [f"run headers {runs}"])
+        runs = _progress_runs(s, label)
+        if not set(start) <= set(runs):
+            return _result("not_run", f"task T's progress file is missing at {label}", refs)
+        grown = {path: (start[path], runs[path]) for path in start if runs[path] > start[path]}
+        if grown:
+            return _result("fail", f"task T started again by {label}: {grown}", refs)
+    live = [t["address"] for t in s.snap_terminals("after-prompt-2") if t.get("member") == "lead-dev"
+            and t.get("stage") == "live"]
+    resumed = {e.get("address") for e in s.events if e.get("event") == "launch" and e.get("member") == "lead-dev"
+               and e.get("resumed") is True}
+    if not live or live[0] == old or live[0] not in resumed:
+        return _result("not_run", f"no resumed replacement for lead-dev's {old} was recorded "
+                       f"(live {live}, resumed launches {sorted(resumed)})", refs)
+    return _result("pass", None, refs + [f"run headers {start}", f"resumed in {live[0]}"])
 
 
-def w1_dropped_w2_once(folder):
-    s = Saved(folder)
-    if why := s.missing("W1", "W2"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("W1", "W2"), inputs_for=("lead-dev",)))
+def w1_dropped_w2_once(s):
     w1, w2 = s.facts["W1"], s.facts["W2"]
     refs = [f"W1 #{w1}", f"W2 #{w2}"]
-    if any(o["o"] == "delivered" for o in s.outcomes(w1, "lead-dev")) or s.typed(w1, "lead-dev"):
+    if any(o["o"] == "delivered" for o in s.outcomes(w1, "lead-dev")) or s.typed(w1, "lead-dev") \
+            or s.header_alone(w1, "lead-dev"):
         return _result("fail", f"W1 #{w1} reached lead-dev", refs)
     if s.final(w1, "lead-dev")["o"] != "dropped":
         return _result("not_run", f"W1 #{w1} is still {s.final(w1, 'lead-dev')['o']}", refs)
     delivered = [o for o in s.outcomes(w2, "lead-dev") if o["o"] == "delivered"]
     if len(delivered) != 1:
         return _result("fail" if delivered else "not_run", f"W2 #{w2} was delivered {len(delivered)} times", refs)
-    if s.inputs is not None and len(s.typed(w2, "lead-dev")) > 1:
+    if len(s.typed(w2, "lead-dev")) != 1:
         return _result("fail", f"W2 #{w2} was typed {len(s.typed(w2, 'lead-dev'))} times", refs)
     return _result("pass", None, refs)
 
 
-def quiet_note_names_missing_reply(folder):
-    s = Saved(folder)
-    if why := s.missing("Q_pm", "Q_lead", "quiet_note"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("Q_pm", "Q_lead", "quiet_note")))
+def quiet_note_names_missing_reply(s):
     q_pm, q_lead, note = s.facts["Q_pm"], s.facts["Q_lead"], s.msg(s.facts["quiet_note"])
     refs = [f"question to pm #{q_pm}", f"question to lead-dev #{q_lead}", f"quiet note #{s.facts['quiet_note']}"]
+    if note is None or (note.get("meta") or {}).get("what") != "quiet":
+        return _result("not_run", "the recorded quiet note is not in the saved log", refs)
     if not (s.msg(q_pm) or {}).get("needs_reply"):
         return _result("not_run", "the question to pm asked for no reply, so Factory had nothing to name", refs)
-    text = note["text"] if note else ""
+    text = note["text"]
     named = (f"pm has not sent a linked reply to #{q_pm}" in text
              or f"Reply request #{q_pm} from operator to pm" in text)
     wrong = (f"lead-dev has not sent a linked reply to #{q_lead}" in text
@@ -1120,17 +1240,14 @@ def quiet_note_names_missing_reply(folder):
     return _result("pass", None, refs)
 
 
-def notes_wait_without_a_turn(folder):
-    s = Saved(folder)
-    if why := s.missing("U1", "U2", "R", "operator_turn_before_notes", "operator_turn_with_notes_waiting"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("U1", "U2", "R", "operator_turn_before_notes", "operator_turn_with_notes_waiting"),
+                 snapshots=("notes-stored",), inputs_for=("operator",)))
+def notes_wait_without_a_turn(s):
     u1, u2, report = s.facts["U1"], s.facts["U2"], s.facts["R"]
     refs = [f"notes #{u1} #{u2}", f"report #{report}"]
     if not all((s.msg(u) or {}).get("no_wake") for u in (u1, u2)):
         return _result("not_run", "pm did not send both notes as updates", refs)
     records = s.snap_records("notes-stored")
-    if records is None:
-        return _result("not_run", "no notes-stored snapshot", refs)
     for u in (u1, u2):
         if s.final(u, "operator", records)["o"] != "queued":
             return _result("fail", f"#{u} was {s.final(u, 'operator', records)['o']} before the report", refs)
@@ -1142,19 +1259,15 @@ def notes_wait_without_a_turn(folder):
             return _result("not_run", f"other messages ({ordinary}) gave the operator a turn while the notes waited",
                            refs)
         return _result("fail", f"the operator's turn rose from {before} to {waiting} while only the notes waited", refs)
-    if s.inputs is None:
-        return _result("not_run", "no saved inputs", refs)
-    for n, item in enumerate(s.inputs):
-        held = {e["id"] for e in item["entries"] if e["recipient"] == "operator"}
+    for _, item in s.own("operator"):
+        held = {e["id"] for e in (*item["entries"], *item["unmatched"]) if e["recipient"] == "operator"}
         if held & {u1, u2} and report not in held:
             return _result("fail", f"an operator input (line {item['line']}) held a note without the report", refs)
     return _result("pass", None, refs + [f"operator turn {before}"])
 
 
-def notes_ride_in_full(folder):
-    s = Saved(folder)
-    if why := s.missing("U1", "U2", "R"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("U1", "U2", "R"), inputs_for=("operator",)))
+def notes_ride_in_full(s):
     ids = [s.facts["U1"], s.facts["U2"], s.facts["R"]]
     refs = [f"#{i}" for i in ids]
     finals = [s.final(i, "operator") for i in ids]
@@ -1162,11 +1275,9 @@ def notes_ride_in_full(folder):
         return _result("not_run", f"not all delivered: {[f['o'] for f in finals]}", refs)
     if len({(f.get("term"), f.get("turn")) for f in finals}) != 1:
         return _result("fail", f"delivered at different turns: {[(f.get('term'), f.get('turn')) for f in finals]}", refs)
-    if s.inputs is None:
-        return _result("not_run", "no saved inputs", refs)
     carrying = [n for n, _ in s.typed(ids[2], "operator")]
     if not carrying:
-        return _result("not_run", "no recorded operator input holds the report whole", refs)
+        return _result("fail", "the report was delivered but never typed whole", refs)
     item = s.inputs[carrying[0]]
     if item["ambiguous"]:
         return _result("not_run", "the input's envelope boundaries are ambiguous", refs)
@@ -1178,24 +1289,21 @@ def notes_ride_in_full(folder):
     return _result("pass", None, refs + [f"input line {item['line']} sha256 {item['sha256'][:12]}"])
 
 
-def replaced_before_reaching_you(folder):
-    s = Saved(folder)
-    if why := s.missing("A", "B", "C"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("A", "B", "C"), inputs_for=("lead-dev",)))
+def replaced_before_reaching_you(s):
     a, b = s.facts["A"], s.facts["B"]
     refs = [f"A #{a}", f"B #{b}", f"C #{s.facts['C']}"]
     if any(o["o"] == "delivered" for o in s.outcomes(a, "lead-dev")) or s.typed(a, "lead-dev") \
             or s.header_alone(a, "lead-dev"):
         return _result("fail", f"A #{a} reached lead-dev", refs)
-    if s.final(a, "lead-dev") != {**s.final(a, "lead-dev"), "o": "dropped", "why": f"replaced by message {b}"}:
-        return _result("fail", f"A #{a} ended {s.final(a, 'lead-dev')}", refs)
+    last = s.final(a, "lead-dev")
+    if (last["o"], last.get("why")) != ("dropped", f"replaced by message {b}"):
+        return _result("fail", f"A #{a} ended {last}", refs)
     if s.final(b, "lead-dev")["o"] != "delivered":
         return _result("not_run", f"B #{b} was not delivered before the cutoff", refs)
-    if s.inputs is None:
-        return _result("not_run", "no saved inputs", refs)
     typed = s.typed(b, "lead-dev")
     if not typed:
-        return _result("not_run", "no recorded lead-dev input holds B whole", refs)
+        return _result("fail", "B was delivered but never typed whole", refs)
     lead = f"Replaced before reaching you: #{a}."
     if not any(line.startswith(lead) for _, e in typed for line in e["lead_lines"]):
         return _result("fail", f"B's envelope has no line starting {lead!r}", refs)
@@ -1204,10 +1312,8 @@ def replaced_before_reaching_you(folder):
     return _result("pass", None, refs + [f"input line {s.inputs[typed[0][0]]['line']}"])
 
 
-def inbox_id_prints_replaced(folder):
-    s = Saved(folder)
-    if why := s.missing("A", "B"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("A", "B"), events=("driver-read",)))
+def inbox_id_prints_replaced(s):
     a, b = s.facts["A"], s.facts["B"]
     reads = [e for e in s.events if e.get("event") == "driver-read" and e.get("args") == ["inbox", "--id", str(a)]
              and e.get("as") == "lead-dev"]
@@ -1220,10 +1326,8 @@ def inbox_id_prints_replaced(folder):
     return _result("pass", None, [f"A #{a}", f"inbox --id {a}"])
 
 
-def operator_replaced_the_request(folder):
-    s = Saved(folder)
-    if why := s.missing("R1"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("R1",)))
+def operator_replaced_the_request(s):
     r1 = s.facts["R1"]
     replacement = next((r for r in s.records if r["t"] == "msg" and r["from"] == "operator"
                         and r1 in (r.get("replaces") or ())), None)
@@ -1236,10 +1340,8 @@ def operator_replaced_the_request(folder):
     return _result("fail" if last["o"] == "delivered" else "not_run", f"R1 #{r1} ended {last['o']}", [f"R1 #{r1}"])
 
 
-def operator_cancelled(folder):
-    s = Saved(folder)
-    if why := s.missing("W1", "W2"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("W1", "W2"), events=("team.json",)))
+def operator_cancelled(s):
     held = any(e.get("event") == "team.json" and "lead-dev" in ((e.get("content") or {}).get("held") or {})
                for e in s.events)
     stopped = [o for i in (s.facts["W1"], s.facts["W2"]) for o in s.outcomes(i, "lead-dev")
@@ -1250,19 +1352,15 @@ def operator_cancelled(folder):
         "fail", "lead-dev was never held: no cancel")
 
 
-def operator_requested_replies(folder):
-    s = Saved(folder)
-    if why := s.missing("Q_pm", "Q_lead"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("Q_pm", "Q_lead")))
+def operator_requested_replies(s):
     asked = [bool((s.msg(s.facts[k]) or {}).get("needs_reply")) for k in ("Q_pm", "Q_lead")]
     return _result("pass", None, ["both questions request a reply"]) if all(asked) else _result(
         "fail", f"reply requested: pm {asked[0]}, lead-dev {asked[1]} (did not find it)")
 
 
-def pm_sent_updates(folder):
-    s = Saved(folder)
-    if why := s.missing("U1", "U2"):
-        return _result("not_run", why)
+@assertion(Needs(facts=("U1", "U2")))
+def pm_sent_updates(s):
     flags = [bool((s.msg(s.facts[k]) or {}).get("no_wake")) for k in ("U1", "U2")]
     return _result("pass", None, ["both notes are updates"]) if all(flags) else _result(
         "fail", f"no_wake on the notes: {flags}")

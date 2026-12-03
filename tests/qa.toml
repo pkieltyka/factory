@@ -188,7 +188,7 @@ test = "WorktreeTests.test_reusable_checkout_takes_two_ticket_bases_and_keeps_di
 
 [[check]]
 id = "QA-027"
-rule = "A replaced copy still waiting is never delivered to a real member; only the replacement is acted on."
+rule = "For a real member, a waiting copy that is replaced ends dropped as replaced by its replacement, which is delivered, and say reports it. (Which copy was acted on: QA-005.)"
 source = "#243"
 by = "live"
 case = 11
@@ -198,7 +198,7 @@ harnesses = ["codex"]
 
 [[check]]
 id = "QA-028"
-rule = "Of three waiting messages, the dropped middle one never reaches a real member; the others are acted on in order."
+rule = "For a real member, of three waiting copies the dropped middle one ends dropped by the operator and the other two are delivered. (Their order of action: QA-008.)"
 source = "#243"
 by = "live"
 case = 11

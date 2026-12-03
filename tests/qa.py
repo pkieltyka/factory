@@ -4,14 +4,19 @@
     python3 tests/qa.py list
     python3 tests/qa.py run --fake                     # unit rows only; no hc, login or network
     python3 tests/qa.py run --rehearse                 # each replay scenario with fake agents: checks the driver only
-    python3 tests/qa.py run --real --candidate DIR [--only QA-001,...] [--evidence DIR]   # a person, outside a sandbox
+    python3 tests/qa.py run --real --candidate DIR --sha SHA [--only QA-001,...] [--evidence DIR]   # outside a sandbox
     python3 tests/qa.py judge DIR [--out FILE]         # judge a saved run again from what it saved, with no agents
     python3 tests/qa.py compare OLD NEW                # result files, or: compare --sha OLD NEW --mode fake|real
 
 Verdicts come from saved records only: pass (the assertion held, with the records it read), fail (the records
 contradict it) or not_run (a precondition never held or the proof is missing; never a pass). An observed row is
 reported and compared and never counts toward the gate. Each attempt writes its own result file,
-tests/qa-results/<candidate sha>-<fake|real>-<run id>.json, and a run's evidence stays outside the repository.
+tests/qa-results/<candidate sha>-<fake|real>-<run id>.json, and a run's evidence stays in its own new folder outside
+/tmp and both checkouts. A real run is refused unless the candidate's checklist and judging files are the runner's.
+
+run and judge exit 0 when every gating row in scope passed, 1 when any failed, 2 when none failed but any was not_run.
+The scope is the unit rows in fake mode, and every row but observed and unexercised ones in real mode; the last line
+says which, for example "gate: fail (2 fail, 3 not_run)".
 """
 import argparse
 import hashlib
@@ -33,6 +38,7 @@ VERDICTS = ("pass", "fail", "not_run")
 BY = {"unit": ("test",), "live": ("case", "subcase", "role", "harnesses"), "e2e": ("tracker", "operator"),
       "replay": ("scenario", "assert"), "unexercised": ("why",)}
 ID = re.compile(r"QA-\d{3}")
+RUNNER_FILES = ("qa.toml", "qa.py", "replay.py", "live.py", "e2e.py")   # the checklist and everything that judges
 BOUND = 300
 
 
@@ -187,18 +193,22 @@ def _delivered(outcome):
 
 
 def _replace_waiting(p):
+    """Outcomes only: the saved receipt tokens do not say which copy was acted on (ReplaceTests decides that)."""
     out = p.get("outcomes") or {}
     return (p.get("queued_before_replace") is True and p.get("say_line") is True and isinstance(p.get("new"), int)
+            and isinstance(p.get("old"), int) and p["old"] != p["new"]
             and list(out.get("old") or ()) == ["dropped", f"replaced by message {p['new']}"]
-            and _delivered(list(out.get("new") or ())) and len(p.get("receipt") or ()) == 1)
+            and _delivered(list(out.get("new") or ())))
 
 
 def _drop_one(p):
+    """Outcomes only: the saved action tokens are not mapped to message IDs (ReplaceTests decides the order)."""
     ids, out = p.get("ids") or [], [list(o or ()) for o in p.get("outcomes") or []]
-    return (len(ids) == 3 and len(out) == 3 and p.get("queued_before_drop") is True and p.get("drop_exit") == 0
+    return (len(ids) == 3 and len(set(ids)) == 3 and len(out) == 3 and p.get("queued_before_drop") is True
+            and p.get("drop_exit") == 0
             and str(p.get("drop_output", "")).strip() == f"message {ids[1]} for @lead-dev: dropped"
             and out[1][:1] == ["dropped"] and str((out[1] + [""])[1]).startswith("dropped by @")
-            and out[0][:1] == out[2][:1] == ["delivered"] and len(p.get("acted") or ()) == 2)
+            and out[0][:1] == out[2][:1] == ["delivered"])
 
 
 def _cancel_report(p):
@@ -247,16 +257,24 @@ def _waiver_survives_restart(p):
 
 
 def _deferred_update(p):
-    deliveries = p.get("deliveries") or []
+    """Both full update envelopes ride with one ordinary message: two distinct updates, each recorded queued, a
+    distinct waking message, and three started receipts on one real terminal at one turn."""
+    updates, wake, deliveries = p["updates"], p.get("wake"), p["deliveries"]
+    queued = p["queued"] if isinstance(p["queued"], dict) else {}
+    terms = {d.get("term") for d in deliveries if isinstance(d, dict)}
     turns = {d.get("turn") for d in deliveries if isinstance(d, dict)}
-    before, after = p.get("before_turn"), p.get("after_turn")
-    return (bool(p.get("keeper_restart")) and p.get("absent") is True and p.get("inbox_proved") is True
-            and bool(p.get("queued")) and all(list(o or ())[:1] == ["queued"] for o in p["queued"].values())
-            and len(deliveries) == len(p.get("updates") or ()) + 1 >= 2
+    before, after = p["before_turn"], p["after_turn"]
+    return (isinstance(updates, list) and len(updates) == 2 and all(type(u) is int for u in updates)
+            and len(set(updates)) == 2 and type(wake) is int and wake not in updates
+            and set(queued) == {str(u) for u in updates}
+            and all(list(o or ())[:1] == ["queued"] for o in queued.values())
+            and bool(p["keeper_restart"]) and p["absent"] is True and p["inbox_proved"] is True
+            and isinstance(deliveries, list) and len(deliveries) == 3
             and all(isinstance(d, dict) and d.get("o") == "delivered" and d.get("started") is True for d in deliveries)
-            and type(before) is int and type(after) is int and after > before and len(turns) == 1
-            and type(next(iter(turns))) is int and next(iter(turns)) >= before and p.get("full_envelopes") is True
-            and len({d.get("term") for d in deliveries}) == 1)
+            and len(terms) == 1 and isinstance(next(iter(terms)), str) and bool(next(iter(terms)))
+            and len(turns) == 1 and type(next(iter(turns))) is int
+            and type(before) is int and type(after) is int and after > before and next(iter(turns)) >= before
+            and p["full_envelopes"] is True)
 
 
 def _deferred_overflow(p):
@@ -269,12 +287,24 @@ def _deferred_overflow(p):
 # (case, subcase) or (case, subcase, fact) -> a predicate over the saved proof that checks values and how they
 # relate. live.PROOF_NEEDED only names fields, so it is never one; live.REJUDGE and live.BETWEEN_TURNS are reused
 # where they have the subcase. A fact row (case 15) judges one named fact of a proof that holds several.
-LIVE_VALIDATORS = {(11, "replace-waiting"): _replace_waiting, (11, "drop-one"): _drop_one,
-                   (12, "cancel-report"): _cancel_report, (13, "envelope"): _envelope, (14, "batch"): _batch,
-                   (15, "linked-replies", "linked-answer"): _linked_answer,
-                   (15, "linked-replies", "quiet-names-missing"): _quiet_names_missing,
-                   (15, "linked-replies", "waiver-survives-restart"): _waiver_survives_restart,
-                   (16, "deferred-update"): _deferred_update, (16, "deferred-overflow"): _deferred_overflow}
+# Each entry: the proof fields the rule reads (all must be saved: else the proof is incomplete), and the predicate.
+LIVE_VALIDATORS = {
+    (11, "replace-waiting"): (("queued_before_replace", "say_line", "old", "new", "outcomes"), _replace_waiting),
+    (11, "drop-one"): (("ids", "outcomes", "queued_before_drop", "drop_exit", "drop_output"), _drop_one),
+    (12, "cancel-report"): (("reports", "queued_held", "held_until_release", "release_exit", "held_action_count",
+                             "task_finished_after_notice", "notice_outcome"), _cancel_report),
+    (13, "envelope"): (("outcomes", "same_inbox", "reply_ids", "ordinary_seen", "note_seen"), _envelope),
+    (14, "batch"): (("deliveries", "terminal", "working_at_release", "outcomes_before_release",
+                     "markers_before_release", "start_turn", "inputs_with_all_headers", "action_order"), _batch),
+    (15, "linked-replies", "linked-answer"): (("answers", "deliveries", "seen"), _linked_answer),
+    (15, "linked-replies", "quiet-names-missing"): (("note", "quiet_delivered", "quiet_only_missing_reviewer"),
+                                                    _quiet_names_missing),
+    (15, "linked-replies", "waiver-survives-restart"): (("waive_exit", "keeper_restart", "closed_after_restart"),
+                                                        _waiver_survives_restart),
+    (16, "deferred-update"): (("keeper_restart", "absent", "inbox_proved", "queued", "deliveries", "updates", "wake",
+                               "before_turn", "after_turn", "full_envelopes"), _deferred_update),
+    (16, "deferred-overflow"): (("update", "quiet_counted", "before", "after", "waking_receipt", "separate_inputs"),
+                                _deferred_overflow)}
 
 
 def live_key(check):
@@ -282,19 +312,22 @@ def live_key(check):
 
 
 def live_validator(check, live=None):
-    """The predicate for a live row, or None."""
+    """(the proof fields the rule needs, its predicate) for a live row, or None. live.py's REJUDGE and BETWEEN_TURNS
+    predicates name no fields: their own checks decide completeness."""
     key = live_key(check)
     if key in LIVE_VALIDATORS:
         return LIVE_VALIDATORS[key]
     if live is not None and "fact" not in check:
-        return getattr(live, "REJUDGE", {}).get(key) or getattr(live, "BETWEEN_TURNS", {}).get(key)
+        found = getattr(live, "REJUDGE", {}).get(key) or getattr(live, "BETWEEN_TURNS", {}).get(key)
+        return ((), found) if found else None
     return None
 
 
 def judge_live_row(check, saved, live=None):
     """One harness's saved row from live.py qualify --json, judged again: (status, reason).
-    A saved pass is kept only when the predicate holds on its proof; a saved fail needs its proof present (a failure
-    the saved fields cannot show stays a failure, never a pass). A fact row is judged from its fact alone."""
+    The proof must hold every field the rule reads, else not_run. A saved pass is kept when the predicate holds and a
+    saved fail when it does not; a status the proof contradicts is not_run. A fact row (one named fact of a proof that
+    holds several) is decided by its fact alone: pass when it holds, fail when it does not."""
     if not isinstance(saved, dict):
         return "not_run", "no saved row"
     status = saved.get("status")
@@ -305,12 +338,21 @@ def judge_live_row(check, saved, live=None):
     proof = saved.get("proof")
     if not isinstance(proof, dict) or not proof:
         return "not_run", "no saved proof"
-    holds = bool(live_validator(check, live)(proof))
+    fields, predicate = live_validator(check, live)
+    absent = [name for name in fields if name not in proof]
+    if absent:
+        return "not_run", f"the saved proof lacks {', '.join(absent)}"
+    try:
+        holds = bool(predicate(proof))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+        return "not_run", f"the saved proof cannot be read: {bounded(error)}"
     if "fact" in check:
         return ("pass", None) if holds else ("fail", f"the saved proof contradicts {check['fact']}")
     if status == "pass" and not holds:
-        return "not_run", "the saved proof does not hold every condition of a pass"
-    return status, saved.get("reason") if status == "fail" else None
+        return "not_run", "the saved pass is contradicted by its proof"
+    if status == "fail" and holds:
+        return "not_run", "the saved fail is contradicted by its proof"
+    return status, (saved.get("reason") or "failed") if status == "fail" else None
 
 
 def judge_live(check, folder):
@@ -393,6 +435,25 @@ def judge_check(check, folder, unit_results, recorded=None):
     return verdict(check, "not_run", f"unexercised: {check['why']}")
 
 
+def runner_hashes(root=ROOT):
+    """SHA-256 of the checklist and of every file that judges, in a checkout."""
+    return {name: sha256(pathlib.Path(root) / "tests" / name) for name in RUNNER_FILES}
+
+
+def gate(rows, mode):
+    """(exit code, last line). The scope is the unit rows in fake mode, and every row but observed and unexercised
+    ones in real mode: 0 when all of it passed, 1 when any failed, 2 when none failed but any was not_run."""
+    scope = [r for r in rows if not r["observed"] and r["by"] != "unexercised"
+             and (mode == "real" or r["by"] == "unit")]
+    failed = sum(r["verdict"] == "fail" for r in scope)
+    missing = sum(r["verdict"] == "not_run" for r in scope)
+    if failed:
+        return 1, f"gate: fail ({failed} fail, {missing} not_run)"
+    if missing:
+        return 2, f"gate: not_run ({missing} not_run)"
+    return 0, f"gate: pass ({len(scope)} rows)"
+
+
 def judge_folder(folder, checks, mode):
     """Every selected row from what the run saved in folder, and nothing else."""
     folder = pathlib.Path(folder)
@@ -413,6 +474,18 @@ def judge_folder(folder, checks, mode):
         else:
             rows.append(judge_check(check, folder, unit_results, recorded))
     return rows
+
+
+def judge_saved(folder, checks):
+    """A saved run judged again: (rows, mode). Its rows are judged only by the files that judged it; with any of
+    them changed since, every row is not_run."""
+    saved = json.loads((pathlib.Path(folder) / "run.json").read_text())
+    chosen = [c for c in checks if c["id"] in set(saved["checks"])]
+    differ = [name for name, digest in runner_hashes(ROOT).items() if (saved.get("hashes") or {}).get(name) != digest]
+    if differ:
+        why = f"judged by other files than the run recorded ({', '.join(differ)})"
+        return [verdict(c, "not_run", why) for c in chosen], saved["mode"]
+    return judge_folder(folder, chosen, saved["mode"]), saved["mode"]
 
 
 # ---------------------------------------------------------------- running
@@ -518,8 +591,7 @@ def start_result(mode, candidate, checks, ident, evidence, results=RESULTS):
     data = {"run_id": ident, "mode": mode, "candidate": sha, "candidate_dirty": bool(git(candidate, "status", "--porcelain")),
             "factory_version": factory_version(candidate), "complete": False,
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "finished": None,
-            "hashes": {name: sha256(candidate / "tests" / name) for name in ("qa.toml", "qa.py", "replay.py",
-                                                                              "live.py", "e2e.py")},
+            "hashes": runner_hashes(ROOT),         # what judged: a real run's candidate holds the same files
             "harnesses": {}, "evidence": str(evidence), "rows": []}
     path = result_path(sha, mode, ident, results)
     write_result(path, data)
@@ -538,10 +610,15 @@ def default_evidence(ident):
     return base / "factory-qa" / ident
 
 
-def private_folder(path):
+def private_folder(path, candidate=ROOT):
+    """A new, empty, mode-700 folder for one attempt, outside /tmp, the runner's checkout and the candidate's. An
+    attempt never reads or overwrites another's files."""
     path = pathlib.Path(path).resolve()
-    if str(path).startswith("/tmp/") or path == pathlib.Path("/tmp") or str(path).startswith(str(ROOT) + "/"):
-        raise SystemExit(f"evidence must stay outside /tmp and the repository, not {path}")
+    for outside in (pathlib.Path("/tmp"), ROOT.resolve(), pathlib.Path(candidate).resolve()):
+        if path == outside or outside in path.parents:
+            raise SystemExit(f"evidence must stay outside /tmp, the runner's checkout and the candidate's: {path}")
+    if path.exists() and (not path.is_dir() or any(path.iterdir())):
+        raise SystemExit(f"{path} already holds another attempt's files: give a new folder")
     path.mkdir(parents=True, exist_ok=True)
     path.chmod(0o700)
     return path
@@ -549,6 +626,8 @@ def private_folder(path):
 
 def run(args, checks):
     candidate = pathlib.Path(args.candidate).resolve()
+    if args.real and not args.sha:
+        raise SystemExit("run --real needs --sha: the commit the candidate must be at")
     if args.only:
         wanted = set(args.only.split(","))
         unknown = wanted - {c["id"] for c in checks}
@@ -558,10 +637,13 @@ def run(args, checks):
     mode = "real" if args.real else "fake"
     if args.real:
         found = candidate_problems(candidate, args.sha)
+        differ = [name for name, digest in runner_hashes(candidate).items() if runner_hashes(ROOT)[name] != digest]
+        if differ:
+            found.append(f"the candidate's {', '.join(differ)} differ from the runner's, which would judge it")
         if found:
             raise SystemExit("refused: " + "; ".join(found))
     ident = run_id()
-    evidence = private_folder(args.evidence or default_evidence(ident))
+    evidence = private_folder(args.evidence or default_evidence(ident), candidate)
     path, data = start_result(mode, candidate, checks, ident, evidence, pathlib.Path(args.results))
     units = {c["test"] for c in checks if c["by"] == "unit"}
     write_result(evidence / "unit.json", run_unit_tests(units, candidate))
@@ -571,16 +653,28 @@ def run(args, checks):
     rows = judge_folder(evidence, checks, mode)
     finish_result(path, data, rows, harnesses)
     write_result(evidence / "run.json", {"run_id": ident, "mode": mode, "candidate": data["candidate"],
-                                         "checks": [c["id"] for c in checks], "result": str(path)})
+                                         "checks": [c["id"] for c in checks], "result": str(path),
+                                         "hashes": data["hashes"]})
     print_rows(rows)
     print(f"result: {path}")
-    return 0
+    code, line = gate(rows, mode)
+    print(line)
+    return code
 
 
 def run_real_drivers(candidate, checks, evidence):
     """Each live profile, the e2e run and each replay scenario the selected rows need, once."""
     versions = {}
     profiles = {}
+
+    def keep_versions(data):
+        """live.Qualification's record: each profile's harness version and model; hc and rodeo at the top level."""
+        for profile in data.get("profiles") or ():
+            versions[f"{profile.get('role')}-{profile.get('harness')}"] = {
+                key: profile.get(key) for key in ("model", "version", "thinking") if profile.get(key) is not None}
+        for key in ("hc_version", "rodeo_version"):
+            if data.get(key) is not None:
+                versions[key] = data[key]
     for check in checks:
         if check["by"] == "live":
             for harness in check["harnesses"]:
@@ -594,7 +688,7 @@ def run_real_drivers(candidate, checks, evidence):
             command += ["--case", str(case)]
         subprocess.run(command, cwd=candidate, check=False)
         try:
-            versions.update(json.loads(out.read_text()).get("versions") or {})
+            keep_versions(json.loads(out.read_text()))
         except (OSError, ValueError):
             pass
     for check in checks:
@@ -607,6 +701,10 @@ def run_real_drivers(candidate, checks, evidence):
             digest = sha256(folder / "evidence.json")
             if digest:
                 write_result(evidence / "recorded.json", {"e2e_evidence_sha256": digest})
+            try:
+                keep_versions(json.loads((folder / "result.json").read_text()))
+            except (OSError, ValueError):
+                pass
             break
     for scenario in sorted({c["scenario"] for c in checks if c["by"] == "replay"}):
         subprocess.run([sys.executable, "-B", str(candidate / "tests/replay.py"), "run", scenario,
@@ -619,7 +717,7 @@ def rehearse(args):
     """Each replay scenario with fake agents, to check the driver and its assertions still run. Decides no row."""
     replay = module("replay", TESTS / "replay.py")
     candidate = pathlib.Path(args.candidate).resolve()
-    evidence = private_folder(args.evidence or default_evidence(run_id() + "-rehearsal"))
+    evidence = private_folder(args.evidence or default_evidence(run_id() + "-rehearsal"), candidate)
     failed = []
     for name, scenario in replay.SCENARIOS.items():
         out = evidence / name
@@ -732,13 +830,14 @@ def main(argv=None):
     if args.command == "run":
         return rehearse(args) if args.rehearse else run(args, checks)
     if args.command == "judge":
-        saved = json.loads((pathlib.Path(args.folder) / "run.json").read_text())
-        chosen = [c for c in checks if c["id"] in set(saved["checks"])]
-        rows = judge_folder(args.folder, chosen, saved["mode"])
+        rows, mode = judge_saved(args.folder, checks)
         print_rows(rows)
         if args.out:
-            write_result(pathlib.Path(args.out), {"judged": str(args.folder), "mode": saved["mode"], "rows": rows})
-        return 0
+            write_result(pathlib.Path(args.out), {"judged": str(args.folder), "mode": mode, "rows": rows,
+                                                   "hashes": runner_hashes(ROOT)})
+        code, line = gate(rows, mode)
+        print(line)
+        return code
     if args.sha:
         if not args.mode:
             raise SystemExit("compare --sha needs --mode")

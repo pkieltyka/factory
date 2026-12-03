@@ -247,14 +247,20 @@ def evidence_from(data):
 
 
 def write_evidence_json(path, evidence):
-    """Private: mode 0600, written once at the final checkpoint. A failed write leaves no file."""
-    path = pathlib.Path(path)
+    """Private: created new (O_EXCL) with mode 0600 at the final checkpoint. An existing target is left alone and
+    nothing is written. It never raises: on a failure it removes only a file this call created, so teardown runs."""
+    path, created = pathlib.Path(path), False
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
         with os.fdopen(descriptor, "w") as stream:
             json.dump(evidence_snapshot(evidence), stream, allow_nan=False)
-    except (OSError, ValueError):
-        path.unlink(missing_ok=True)
+    except (OSError, ValueError, TypeError):
+        if created:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def ordered(*events):
