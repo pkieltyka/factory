@@ -4,7 +4,7 @@ status: draft
 
 # The QA gate: one numbered checklist, one runner, comparable results
 
-Base: master `671ffa4`; built after #288 merges, on `peter/qa-gate`. Built by lead-dev-2, followed by architect-2; planned by architect; plan checked by reviewer. The owner approved the shape on 2026-12-03. Purpose: rerun the same checks after any change (first, before and after the #202 simplification) and see exactly which verdicts moved.
+Base: master `671ffa4`; built after #288 merges, on `peter/qa-gate`. Built by lead-dev-2, followed by architect-2; planned by architect; plan checked by reviewer. The owner approved the shape on 2026-12-03. It is a local QA that the owner runs; it does not run in CI, and the workflow file is not touched. Purpose: rerun the same checks after any change (first, before and after the #202 simplification) and see exactly which verdicts moved.
 
 ## Decision
 
@@ -43,7 +43,7 @@ A row may add `observed = true`: it is reported and compared, and never counts t
 |---|---|
 | `qa.py list` | Prints the checklist |
 | `qa.py run --fake` | Runs every `unit` row and nothing else. Rows that need real agents are `not_run` ("real mode only"). It needs no `hc`, no login and no network |
-| `qa.py run --rehearse` | Runs each replay scenario with fake agents on a private real `hc` core, to prove the driver and its assertions still run. A rehearsal decides no row: it passes or fails as a whole, apart from the checklist |
+| `qa.py run --rehearse` | Runs each replay scenario with fake agents on a private `hc` core with rodeo, to check the driver and its assertions still run. A local command; a rehearsal decides no row: it passes or fails as a whole, apart from the checklist |
 | `qa.py run --real [--only ID,...] [--evidence DIR]` | Also runs the live cases, the e2e run and the replay scenarios the selected rows need, each once, then judges. Started by a person outside any agent sandbox |
 | `qa.py judge DIR` | Judges a saved run again, with no agents, from what was saved and nothing else |
 | `qa.py compare OLD NEW` | Prints only the rows whose verdict changed, gate rows first. Exit 1 when a gate row left `pass` |
@@ -95,10 +95,9 @@ The five replay scenarios:
 
 1. `qa.toml`, `qa.py list`, and `QaGateTests` in `tests/test_factory.py`: IDs unique and well formed; every `unit` row names a test that exists; every `live` row names a case and subcase in `live.CASES`; every `replay` row names a scenario and an assertion that exist; an `unexercised` row has a reason.
 2. `run --fake`, the result file and `compare`: `test_a_second_attempt_never_overwrites_the_first` (a fail or `not_run`, then a pass, on one SHA: both files stay, and `compare` picks the newer complete one unless told otherwise); `test_not_run_is_never_pass`; `test_live_row_folds_harnesses`; `test_compare_prints_only_changes`; `test_compare_fails_when_a_gate_row_leaves_pass`; `test_observed_row_never_fails_the_gate`; `test_result_names_candidate_checks_and_runner`.
-3. `tests/replay.py` with the five scenarios and their assertions. In the plain suite, each assertion is tested on a small saved evidence folder kept under `tests/`: `test_each_assertion_passes_and_fails_on_saved_evidence`; `test_unmet_gate_is_not_run`; `test_judge_gives_the_same_verdicts_with_scratch_and_transcripts_gone`; `test_row_without_saved_proof_rejudges_as_not_run` (a replay row, and a `live` row whose saved pass has no proof); `test_header_with_a_missing_or_altered_body_fails`; `test_incomplete_input_is_not_run`; `test_no_transcript_is_copied`. With `FACTORY_TEST_HC=real`: `test_each_scenario_rehearses`.
+3. `tests/replay.py` with the five scenarios and their assertions. In the plain suite, each assertion is tested on a small saved evidence folder kept under `tests/`: `test_each_assertion_passes_and_fails_on_saved_evidence`; `test_unmet_gate_is_not_run`; `test_judge_gives_the_same_verdicts_with_scratch_and_transcripts_gone`; `test_row_without_saved_proof_rejudges_as_not_run` (a replay row, and a `live` row whose saved pass has no proof); `test_header_with_a_missing_or_altered_body_fails`; `test_incomplete_input_is_not_run`; `test_no_transcript_is_copied`. The rehearsals themselves are `qa.py run --rehearse`, run locally, and are not part of the suite.
 4. `run --real` and `judge`; the run's rules refused when broken (`test_real_run_refuses_a_dirty_or_moved_candidate`).
-5. CI, with no new set-up: the `test` and `test-python311` jobs run `python3 tests/qa.py run --fake` (unit rows only). The rehearsals run in the `test-real-hc` job, which already installs `hc`, as part of the suite under `FACTORY_TEST_HC=real`. That job has no rodeo: in a rehearsal the owner's prompts are typed through an `hc` attach to the operator's terminal, the way the driver already types into a member's pane; rodeo is required only for a real run. (To verify before step 3, owner lead-dev-2: that the driver's attach path works for the operator's terminal without rodeo.)
-6. `AGENTS.md`, new, one short section "How to test": the unit suite, `qa.py run --fake`, `qa.py run --real` and its rules (a person starts it outside the sandbox; private core; candidate script only; evidence outside `/tmp`), `qa.py compare`, and the growth rule below.
+5. `AGENTS.md`, new, one short section "How to test": the unit suite, `qa.py run --fake`, `qa.py run --rehearse`, `qa.py run --real` and its rules (a person starts it outside the sandbox; private core; candidate script only; evidence outside `/tmp`), `qa.py compare`, and the growth rule below.
 
 ## How it is used and how it grows
 
