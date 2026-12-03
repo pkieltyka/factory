@@ -13457,6 +13457,30 @@ class QaGateTests(unittest.TestCase):
             self.assertEqual(status, "not_run")
             self.assertIn("chain was delivered", reason)
 
+    def test_the_quiet_note_row_with_lead_dev_holding(self):
+        """QA-082's arrangement: lead-dev holds, pm answers with a linked reply. A delivered note naming lead-dev's
+        missing reply passes; one naming the answered pm fails."""
+        def saved(root, text):
+            records = [*_msg(3, "operator", ["pm"], "which command?", needs_reply=True),
+                       *_msg(4, "operator", ["lead-dev"], "which command?", needs_reply=True),
+                       *_msg(5, "pm", ["operator"], "git status", reply_to=[3]),
+                       _out(4, "lead-dev", "delivered", term="t3", turn=1, started=True),
+                       {"t": "msg", "id": 6, "at": "x", "from": "factory", "to": ["operator"], "kind": "note",
+                        "text": text, "meta": {"what": "quiet"}}, {"t": "ok", "id": 6},
+                       _out(6, "operator", "delivered", term="t1", turn=4, started=True)]
+            return _saved(root, records=records, facts={"Q_pm": 3, "Q_lead": 4, "quiet_note": 6, "holder": "lead-dev",
+                                                        "other": "pm", "Q_holder": 4, "Q_other": 3})
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            names_lead = "team quiet for 30s: ...\nlead-dev has not sent a linked reply to #4 (from operator).\n"
+            status, reason, refs = replay.quiet_note_names_missing_reply(saved(root / "lead", names_lead))
+            self.assertEqual((status, reason), ("pass", None))
+            self.assertIn("pm's answer #5", refs)
+            names_pm = names_lead + "pm has not sent a linked reply to #3 (from operator).\n"
+            status, reason, _ = replay.quiet_note_names_missing_reply(saved(root / "pm", names_pm))
+            self.assertEqual(status, "fail")
+            self.assertIn("names pm, which had answered", reason)
+
     def test_the_quiet_note_row_needs_its_set_up_and_delivery(self):
         """@reviewer's QA-038 reproductions: an undelivered note, and no linked answer from lead-dev, are not_run."""
         with tempfile.TemporaryDirectory() as directory:
