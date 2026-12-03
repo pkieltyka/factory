@@ -464,6 +464,8 @@ def gate(rows, mode):
              and (mode == "real" or r["by"] == "unit")]
     failed = sum(r["verdict"] == "fail" for r in scope)
     missing = sum(r["verdict"] == "not_run" for r in scope)
+    if not scope:                             # nothing gating was proved
+        return 2, "gate: not_run (0 rows)"
     if failed:
         return 1, f"gate: fail ({failed} fail, {missing} not_run)"
     if missing:

@@ -12704,21 +12704,42 @@ def _saved(root, *, facts, records, inputs=None, events=(), snapshots=None, stop
     root.mkdir(parents=True, exist_ok=True)
     cutoff = root / "snap-120000-cutoff"
     cutoff.mkdir()
-    (cutoff / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    data = "".join(json.dumps(r) + "\n" for r in records).encode()
+    (cutoff / "log.jsonl").write_bytes(data)
+    snapshot_events = []
     for label, (snap_records, terminals, work) in (snapshots or {}).items():
         folder = root / f"snap-110000-{label}"
         folder.mkdir()
-        (folder / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in snap_records))
+        snap = "".join(json.dumps(r) + "\n" for r in snap_records).encode()
+        (folder / "log.jsonl").write_bytes(snap)
         (folder / "terminals.json").write_text(json.dumps(terminals))
         (folder / "work.json").write_text(json.dumps(work))
-    manifest = {"facts": facts, "cutoff": {"folder": cutoff.name}}
+        snapshot_events.append({"event": "snapshot", "label": label, "folder": folder.name, "log_offset": len(snap),
+                                "log_sha256": hashlib.sha256(snap).hexdigest()})
+    manifest = {"facts": facts, "cutoff": {"folder": cutoff.name, "log_offset": len(data),
+                                           "log_sha256": hashlib.sha256(data).hexdigest()},
+                "formation": {"operator": {"harness": "claude"}, "members": {
+                    "lead-dev": {"harness": "codex"}, "reviewer": {"harness": "codex"}, "pm": {"harness": "pi"}}}}
     if stopped:
         manifest["stopped"] = stopped
     (root / "manifest.json").write_text(json.dumps(manifest))
     if inputs is not None:
         (root / "inputs.json").write_text(json.dumps(inputs))
-    (root / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    (root / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in [*events, *snapshot_events]))
     return root
+
+
+def _append_cutoff(folder, records):
+    """Append records to a saved cutoff log as a later run would have written them, keeping its recorded length and
+    SHA-256 in step."""
+    log = next(folder.glob("snap-*-cutoff")) / "log.jsonl"
+    with log.open("a") as stream:
+        stream.write("".join(json.dumps(r) + "\n" for r in records))
+    data = log.read_bytes()
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["cutoff"].update(log_offset=len(data), log_sha256=hashlib.sha256(data).hexdigest())
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    return log
 
 
 def _msg(ident, sender, to, text, **extra):
@@ -13208,6 +13229,18 @@ class QaGateTests(unittest.TestCase):
         """@reviewer's QA-038 reproductions: an undelivered note, and no linked answer from lead-dev, are not_run."""
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
+            folder = self._question(root / "misaddressed")
+            log = next(folder.glob("snap-*-cutoff")) / "log.jsonl"
+            records = [json.loads(line) for line in log.read_text().splitlines()]
+            records = [{**r, "to": ["reviewer"]} if r.get("id") == 5 and r["t"] == "msg" else r for r in records]
+            data = "".join(json.dumps(r) + "\n" for r in records).encode()
+            log.write_bytes(data)
+            manifest = json.loads((folder / "manifest.json").read_text())
+            manifest["cutoff"].update(log_offset=len(data), log_sha256=hashlib.sha256(data).hexdigest())
+            (folder / "manifest.json").write_text(json.dumps(manifest))
+            status, reason, _ = replay.quiet_note_names_missing_reply(folder)   # @reviewer: not a linked answer
+            self.assertEqual(status, "not_run")
+            self.assertIn("linked answer", reason)
             for label, kwargs, expected in (("undelivered", {"delivered": False}, "not_run"),
                                             ("no answer", {"answered": False}, "not_run"),
                                             ("names lead-dev", {"names_lead": True}, "fail"),
@@ -13312,12 +13345,10 @@ class QaGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             folder = self._stale(root / "brief")
-            log = next(folder.glob("snap-*-cutoff")) / "log.jsonl"
             brief = [{"t": "msg", "id": 7, "at": "x", "from": "operator", "to": ["lead-dev"], "kind": "brief",
                       "text": "standing instructions"}, {"t": "ok", "id": 7},
                      _out(7, "lead-dev", "delivered", term="t3", turn=1, started=True)]
-            with log.open("a") as stream:
-                stream.write("".join(json.dumps(r) + "\n" for r in brief))
+            log = _append_cutoff(folder, brief)
             status, reason, _ = replay.keeper_restart_repeats_nothing(folder)
             self.assertEqual(status, "not_run")
             self.assertIn("no recorded input from lead-dev's own sessions", reason)
@@ -13325,12 +13356,56 @@ class QaGateTests(unittest.TestCase):
             inputs = json.loads((folder / "inputs.json").read_text())
             (folder / "inputs.json").write_text(json.dumps([*inputs, _typed(records, "lead-dev", [7], line=2)]))
             self.assertEqual(replay.keeper_restart_repeats_nothing(folder)[0], "pass")
-            with log.open("a") as stream:
-                stream.write(json.dumps(_out(7, "lead-dev", "delivered", term="t8", turn=1, started=True)) + "\n")
+            _append_cutoff(folder, [_out(7, "lead-dev", "delivered", term="t8", turn=1, started=True)])
             status, reason, _ = replay.keeper_restart_repeats_nothing(folder)
             self.assertEqual(status, "fail")
             self.assertIn("(7, 'lead-dev')", reason)
         self.assertIn("delivered or typed twice", {c["id"]: c for c in qa.load()}["QA-035"]["rule"])
+
+    def test_a_bare_header_counts_as_a_typing(self):
+        """@reviewer and @architect: a whole #5 plus a bare #5 header in the recipient's sessions is typed twice, in
+        QA-035 and in W2's "delivered once"; two bare headers are two typings too."""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = self._stale(pathlib.Path(directory) / "s")
+            inputs = json.loads((folder / "inputs.json").read_text())
+            header = factory.message_header({"id": 5, "from": "lead-dev", "kind": "say",
+                                             "at": "2026-12-03T12:00:00Z"}, "reviewer")
+            again = {"transcript": 0, "harness": "codex", "member": "reviewer", "line": 40, "length": 1,
+                     "sha256": "0" * 64, "entries": [], "ambiguous": False,
+                     "unmatched": [{"id": 5, "recipient": "reviewer", "header": header}]}
+            (folder / "inputs.json").write_text(json.dumps([*inputs, again]))
+            status, reason, _ = replay.keeper_restart_repeats_nothing(folder)
+            self.assertEqual(status, "fail")                   # one whole #5 and one bare #5 header: two typings
+            self.assertIn("(5, 'reviewer')", reason)
+            headers_only = [{**item, "entries": [e for e in item["entries"] if e["id"] != 5]} for item in inputs]
+            (folder / "inputs.json").write_text(json.dumps([*headers_only, again, {**again, "line": 41}]))
+            status, reason, _ = replay.keeper_restart_repeats_nothing(folder)
+            self.assertEqual(status, "fail")                   # two bare headers: two typings
+            twice = {**inputs[0], "line": 41}
+            (folder / "inputs.json").write_text(json.dumps([*inputs, twice]))
+            self.assertEqual(replay.keeper_restart_repeats_nothing(folder)[0], "fail")
+
+    def test_w2_with_a_bare_header_is_typed_twice(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = self._stop(pathlib.Path(directory) / "s")
+            self.assertEqual(replay.w1_dropped_w2_once(folder)[0], "pass")
+            inputs = json.loads((folder / "inputs.json").read_text())
+            header = inputs[0]["entries"][0]["header"]
+            bare = {**inputs[0], "line": 50, "entries": [],
+                    "unmatched": [{"id": 5, "recipient": "lead-dev", "header": header}]}
+            (folder / "inputs.json").write_text(json.dumps([*inputs, bare]))
+            status, reason, _ = replay.w1_dropped_w2_once(folder)
+            self.assertEqual(status, "fail")
+            self.assertIn("1 times as a bare header", reason)
+            (folder / "inputs.json").write_text(json.dumps([bare]))       # a bare header alone is not "once"
+            self.assertEqual(replay.w1_dropped_w2_once(folder)[0], "fail")
+            (folder / "inputs.json").write_text(json.dumps([*inputs, bare]))
+            manifest = json.loads((folder / "manifest.json").read_text())
+            del manifest["formation"]
+            (folder / "manifest.json").write_text(json.dumps(manifest))
+            status, reason, _ = replay.w1_dropped_w2_once(folder)
+            self.assertEqual((status, reason),
+                             ("not_run", "the manifest records no formation, so no session can be matched to a harness"))
 
     def test_an_unreadable_log_line_is_not_run_and_other_rows_stand(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -13342,7 +13417,7 @@ class QaGateTests(unittest.TestCase):
             for fn in replay.SCENARIOS["replace-chain"].assertions.values():
                 status, reason, _ = fn(folder)
                 self.assertEqual(status, "not_run")
-                self.assertRegex(reason, r"cutoff/log.jsonl line \d+ cannot be read")
+                self.assertRegex(reason, r"cutoff/log.jsonl (line \d+ cannot be read|is not the log the run recorded)")
             (evidence / "unit.json").write_text(json.dumps({"A.t": {"status": "pass"}}))
             rows = qa.judge_folder(evidence, [_qa_check(id="QA-001", by="unit", test="A.t"),
                                               _qa_check(id="QA-002", by="replay", scenario="replace-chain",
@@ -13352,6 +13427,33 @@ class QaGateTests(unittest.TestCase):
             with next(stop.glob("snap-*-after-prompt-1")).joinpath("log.jsonl").open("a") as log:
                 log.write("{not json\n")
             self.assertIn("after-prompt-1/log.jsonl", replay.held_through_cancel_and_resume(stop)[1])
+
+    def test_a_log_cut_at_a_record_boundary_is_not_the_recorded_log(self):
+        """@architect-2: drop the last whole record of a failing run's cutoff; the recorded length and SHA-256 no
+        longer match, so it is not_run, never the pass the shorter log would give. A snapshot needs its event."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            folder = self._stale(root / "s", twice=True)
+            self.assertEqual(replay.keeper_restart_repeats_nothing(folder)[0], "fail")
+            log = next(folder.glob("snap-*-cutoff")) / "log.jsonl"
+            log.write_text("".join(line + "\n" for line in log.read_text().splitlines()[:-1]))
+            status, reason, _ = replay.keeper_restart_repeats_nothing(folder)
+            self.assertEqual(status, "not_run")
+            self.assertIn("is not the log the run recorded", reason)
+            manifest = json.loads((folder / "manifest.json").read_text())
+            (folder / "manifest.json").write_text(json.dumps({**manifest, "cutoff": {"folder": log.parent.name}}))
+            self.assertIn("no recorded length", replay.keeper_restart_repeats_nothing(folder)[1])
+            stop = self._stop(root / "stop")
+            self.assertEqual(replay.held_through_cancel_and_resume(stop)[0], "pass")
+            events = [json.loads(line) for line in (stop / "events.jsonl").read_text().splitlines()]
+            snap = next(stop.glob("snap-*-after-prompt-1")).name
+            (stop / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events
+                                                       if e.get("folder") != snap))
+            self.assertIn("no snapshot event", replay.held_through_cancel_and_resume(stop)[1])
+            (stop / "events.jsonl").write_text("".join(
+                json.dumps({**e, "log_offset": e["log_offset"] + 5} if e.get("folder") == snap else e) + "\n"
+                for e in events))
+            self.assertIn("is not the log the run recorded", replay.held_through_cancel_and_resume(stop)[1])
         sources = [("codex", pathlib.Path("rollout-2026-12-03T12-21-26-01a23cec.jsonl")),
                    ("claude", pathlib.Path("da289521.jsonl")), ("claude", pathlib.Path("ffff0000.jsonl"))]
         values = {"lead-dev": {"01a23cec"}, "reviewer": {"1234"}}
@@ -13464,8 +13566,11 @@ class QaGateTests(unittest.TestCase):
         self.assertEqual(qa.gate(failing, "real"), (1, "gate: fail (2 fail, 1 not_run)"))
         self.assertEqual(qa.gate(failing, "fake"), (1, "gate: fail (1 fail, 0 not_run)"))
         self.assertEqual(qa.gate([row("QA-001", "unit", "not_run")], "fake")[0], 2)
-        self.assertEqual(qa.gate([row("QA-001", "replay", "fail", observed=True),
-                                  row("QA-002", "unexercised", "not_run")], "real")[0], 0)
+        for mode in ("fake", "real"):          # --only with an unexercised row, or with an observed row: nothing proved
+            self.assertEqual(qa.gate([row("QA-001", "unexercised", "not_run")], mode), (2, "gate: not_run (0 rows)"))
+            self.assertEqual(qa.gate([row("QA-001", "replay", "pass", observed=True)], mode),
+                             (2, "gate: not_run (0 rows)"))
+        self.assertEqual(qa.gate([row("QA-001", "live", "pass")], "fake"), (2, "gate: not_run (0 rows)"))
 
     def test_unmet_gate_is_not_run(self):
         with tempfile.TemporaryDirectory() as directory:

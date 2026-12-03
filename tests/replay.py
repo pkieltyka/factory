@@ -516,7 +516,8 @@ class Replay:
         facts = {"label": label, "folder": folder.name, "log_offset": len(data),
                  "log_sha256": hashlib.sha256(data).hexdigest(), "terminals": rows, **work,
                  "pending": self.outcomes(data)["pending"]}
-        self.record("events.jsonl", {"event": "snapshot", **{k: facts[k] for k in ("label", "folder", "log_offset")}})
+        self.record("events.jsonl", {"event": "snapshot", **{k: facts[k] for k in ("label", "folder", "log_offset",
+                                                                                   "log_sha256")}})
         return facts
 
     def codex_config(self):
@@ -960,20 +961,33 @@ class Saved:
         self.folder = pathlib.Path(folder)
         self.manifest = self._json("manifest.json") or {}
         self.facts = self.manifest.get("facts") or self._json("facts.json") or {}
-        cutoff = (self.manifest.get("cutoff") or {}).get("folder")
+        cutoff = self.manifest.get("cutoff") or {}
         self.unreadable = None
-        self.records = self._log(self.folder / cutoff / "log.jsonl") if cutoff else None
+        self.snapshots_recorded = {e.get("folder"): e for e in (
+            [x for x in read_jsonl(self.folder / "events.jsonl") if x] if (self.folder / "events.jsonl").exists() else [])
+            if e.get("event") == "snapshot" and e.get("folder")}
+        self.records = (self._log(self.folder / cutoff["folder"] / "log.jsonl", cutoff.get("log_offset"),
+                                  cutoff.get("log_sha256"), required=True) if cutoff.get("folder") else None)
         self.inputs = self._json("inputs.json")
         self.events = [e for e in read_jsonl(self.folder / "events.jsonl") if e] if (
             self.folder / "events.jsonl").exists() else []
 
-    def _log(self, path):
-        """A saved log's records, or None (with the reason kept) when it is absent or any line cannot be read: a
-        readable prefix is never taken as proof that nothing came after it."""
+    def _log(self, path, length=None, digest=None, *, required=False):
+        """A saved log's records, or None (with the reason kept) when it is absent, differs from the byte length and
+        SHA-256 the run recorded for it, or any line cannot be read: a readable prefix is never taken as proof that
+        nothing came after it. required: the cutoff, whose length and digest the manifest must hold."""
         try:
-            lines = path.read_text().splitlines()
+            raw = path.read_bytes()
         except OSError:
             return None
+        if required and (type(length) is not int or not isinstance(digest, str)):
+            self.unreadable = f"{path.parent.name}/log.jsonl has no recorded length and SHA-256 to check it against"
+            return None
+        if length is not None and (len(raw) != length or (digest is not None and sha256(raw) != digest)):
+            self.unreadable = (f"{path.parent.name}/log.jsonl is not the log the run recorded "
+                               f"({len(raw)} bytes, recorded {length})")
+            return None
+        lines = raw.decode(errors="replace").splitlines()
         records = []
         for number, line in enumerate(lines, 1):
             try:
@@ -1006,7 +1020,13 @@ class Saved:
 
     def snap_records(self, label):
         folder = self.snapshot(label)
-        return self._log(folder / "log.jsonl") if folder else None
+        if not folder:
+            return None
+        recorded = self.snapshots_recorded.get(folder.name)
+        if not recorded or type(recorded.get("log_offset")) is not int:
+            self.unreadable = f"{folder.name}/log.jsonl has no snapshot event recording its length"
+            return None
+        return self._log(folder / "log.jsonl", recorded["log_offset"], recorded.get("log_sha256"))
 
     def snap_terminals(self, label):
         folder = self.snapshot(label)
@@ -1097,6 +1117,8 @@ def lacks(s, needs):
         if kind not in kinds:
             return f"the run recorded no {kind} event"
     recipients = set(needs.inputs_for)
+    if (recipients or needs.all_inputs) and not s.manifest.get("formation"):
+        return "the manifest records no formation, so no session can be matched to a harness"
     if needs.all_inputs:
         recipients |= {r["to"] for r in s.records if r["t"] == "out" and r["o"] == "delivered"}
     if recipients:
@@ -1183,12 +1205,18 @@ def keeper_restart_repeats_nothing(s):
         if rec["t"] == "out" and rec["o"] == "delivered":
             delivered[rec["id"], rec["to"]] = delivered.get((rec["id"], rec["to"]), 0) + 1
     twice = sorted(key for key, count in delivered.items() if count > 1)
-    typed = {}
+    whole, alone = {}, {}
     for item in s.inputs:
-        for e in item["entries"]:
-            if item.get("member") == e["recipient"]:
-                typed[e["id"], e["recipient"]] = typed.get((e["id"], e["recipient"]), 0) + 1
-    twice += sorted(key for key, count in typed.items() if count > 1 and key not in twice)
+        if item.get("member") is None:
+            continue
+        for kind, found in ((whole, item["entries"]), (alone, item["unmatched"])):
+            for e in found:
+                if item["member"] == e["recipient"]:
+                    found_key = (e["id"], e["recipient"])
+                    kind[found_key] = kind.get(found_key, 0) + 1
+    # Every occurrence counts, whole or header-only: a bare header is a typing whose body did not match.
+    twice += sorted(key for key in set(whole) | set(alone) if whole.get(key, 0) + alone.get(key, 0) > 1
+                    and key not in twice)
     if twice:
         return _result("fail", f"typed or delivered twice: {twice}", refs)
     return _result("pass", None, refs + [f"{len(s.inputs)} recorded inputs cover every delivered say"])
@@ -1244,8 +1272,9 @@ def w1_dropped_w2_once(s):
     delivered = [o for o in s.outcomes(w2, "lead-dev") if o["o"] == "delivered"]
     if len(delivered) != 1:
         return _result("fail" if delivered else "not_run", f"W2 #{w2} was delivered {len(delivered)} times", refs)
-    if len(s.typed(w2, "lead-dev")) != 1:
-        return _result("fail", f"W2 #{w2} was typed {len(s.typed(w2, 'lead-dev'))} times", refs)
+    whole, alone = len(s.typed(w2, "lead-dev")), len(s.header_alone(w2, "lead-dev"))
+    if (whole, alone) != (1, 0):              # once: exactly one whole typing; a bare header is a typing too
+        return _result("fail", f"W2 #{w2} was typed {whole} times whole and {alone} times as a bare header", refs)
     return _result("pass", None, refs)
 
 
@@ -1264,8 +1293,12 @@ def quiet_note_names_missing_reply(s):
         return _result("not_run", "a question asked for no reply, so the rule was not set up", refs)
 
     def linked(sender, question):
+        """Committed answers Factory would link to the question: from its recipient, to its sender, between it and
+        the note (factory.py _reply_link_problem)."""
+        asked = s.msg(question) or {}
         return [r["id"] for r in s.records if r["t"] == "msg" and r["from"] == sender and r["id"] in committed
-                and question in (r.get("reply_to") or ()) and r["id"] < ident]
+                and sender in (asked.get("to") or ()) and asked.get("from") in (r.get("to") or ())
+                and question in (r.get("reply_to") or ()) and question < r["id"] < ident]
     answer = linked("lead-dev", q_lead)
     if not answer:
         return _result("not_run", f"lead-dev's linked answer to #{q_lead} is not in the log before the note", refs)
