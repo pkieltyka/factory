@@ -2810,6 +2810,33 @@ class ReplyIntentTests(TeamCase):
         self.assertEqual(self.outcome(ident, "operator")["o"], "queued")
         self.assertEqual(self.fake.calls("terminal.run"), runs)
 
+    def test_down_counts_keeper_and_sweep_drops_once_and_keeps_held_copies(self):
+        earlier = self.add("lead-dev", "already dropped by an earlier stop")
+        self.log.drop_queued(self.log.read_box()[1], ["lead-dev"], ids={earlier})
+        first = self.add("lead-dev", "dropped by the keeper")
+        held = self.add("reviewer", "keep this queued")
+        factory.set_held(self.state_dir, ["reviewer"], True)
+        mark = factory.mark_stopped
+        late = []
+
+        def mark_then_tick(state, terms, box):
+            mark(state, terms, box)
+            if self.lead in terms:
+                self.serve()
+                self.assertEqual(self.outcome(first)["why"], "stopped by down")
+                late.append(self.add("lead-dev", "queued before the sweep"))
+
+        with patch.object(factory, "mark_stopped", side_effect=mark_then_tick):
+            code, out, err = self.cmd(self.operator, "down", "lead-dev", "reviewer")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("stopped @lead-dev (was idle); 2 queued messages dropped", out)
+        self.assertIn("stopped @reviewer (was idle); 1 queued messages held", out)
+        (last,) = late
+        for ident in (earlier, first, last):
+            self.assertEqual((self.outcome(ident)["o"], self.outcome(ident)["why"]), ("dropped", "stopped by down"))
+        self.assertEqual(self.outcome(held, "reviewer")["o"], "queued")
+
+
 @fake_only
 class ReplaceTests(TeamCase):
     """say --replaces and what the keeper does with a replaced copy (#243, qa1_b_replace_cancel.md §3, §7 step 2)."""

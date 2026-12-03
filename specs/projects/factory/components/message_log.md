@@ -42,6 +42,7 @@ Durable storage for every message and every per-recipient outcome (§8.5–8.7):
 | `why` | str or absent | `queued`: `waiting`, `blocked`, `not ready`, `gone`, `busy` or `held` (a cancel was requested for the member and the operator has not released it, #244; only a keeper of that version writes it). `unconfirmed` and `dropped`: a short reason (`dropped by @<caller>` from `drop` and `release --drop-queued`) |
 | `term` | str or absent | Terminal ID the send went to |
 | `started`, `turn` | bool or null, int | `delivered` only, from `hc`'s result; both required there, with `term`. `sending` requires `term` |
+| `missed` | list[int] or absent | `delivered` only. A nonempty list of distinct positive message IDs for updates that missed this delivery to the same recipient. Replay treats those copies as ordinary. |
 
 The current outcome of (message, recipient) is its last `out` record; with none it is `queued`, reason `waiting`. `delivered`, `unconfirmed` and `dropped` are final. `refused` and `not stored` are never written. The reason `busy` (§8.3) is written for a between-turns recipient that is `working` ([keeper.md](keeper.md) §9).
 
@@ -110,8 +111,9 @@ class Log:
 
 def managed_file(state, sender, path) -> bool    # the removal predicate of § Message files; lexical, resolves nothing
 def format_leftovers(rows) -> list[str]           # up's lines for leftovers, with the reminder once
-def inbox_rows(log: Log, name: str, count: int = 10) -> list[tuple[dict, dict]]
-    # the last count committed messages to name, oldest first, with its outcome; read-only (the inbox command uses it)
+def inbox_rows(log: Log, name: str, count: int = 10, *, ids: list[tuple[int, int]] | None = None) -> list[tuple[dict, dict]]
+    # The last count committed messages to name, or those in the inclusive ID ranges, with their outcomes.
+    # Read-only and oldest first. An ID lookup ignores count.
 
 class Box:
     """In-memory index of the committed log."""

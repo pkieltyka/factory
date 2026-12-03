@@ -5872,7 +5872,9 @@ def case_16(run, role, harness, adapter_class):
         _, inbox = team.call("inbox", "--for", "operator", "--id", ",".join(map(str, updates)))
         pre_wake = team.get(subject)
         screen = _read_pane(team, subject, 160)
-        absent = all(m not in screen and not _session_inputs(team, harness, m) for m in markers)
+        headers = [f"[message {ident} |" for ident in updates]
+        absent = all(fragment not in screen and not _session_inputs(team, harness, fragment)
+                     for fragment in [*markers, *headers])
         unchanged = (pre_wake["turn"] == before["turn"]
                      and all((record.get("status") or {}).get("state") in READY for record in (before, pre_wake)))
         receipt, task = team.receipt("updates"), token()

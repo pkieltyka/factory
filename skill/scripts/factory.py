@@ -6194,6 +6194,8 @@ def _down(cfg, hc, team, state, names):
     except (LogDamage, OSError) as error:
         print(f"sessions cannot be saved ({state_error(state, error)}): members left running")
         return 1
+    prior_drops = {pair for pair, outcome in box.outcomes.items()
+                   if pair[1] in names and outcome["o"] == "dropped"}
     unsaved, warnings = settle_launches(cfg, state, hc, view, box)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
@@ -6219,9 +6221,12 @@ def _down(cfg, hc, team, state, names):
     if stopped:
         try:
             box = log.read_box()[1]
-            dropped = set(log.drop_queued(box, list(stopped), why="stopped by down", keep_held=True))
+            log.drop_queued(box, list(stopped), why="stopped by down", keep_held=True)
             log.refresh(box)
-            queued = {n: sum(1 for _, to in dropped if to == n) for n in stopped}
+            # The keeper can drop a copy after the stop is recorded and before this sweep.
+            queued = collections.Counter(name for (ident, name), outcome in box.outcomes.items()
+                                         if name in stopped and (ident, name) not in prior_drops
+                                         and outcome["o"] == "dropped" and outcome["why"] == "stopped by down")
             held = (read_team(state).get("held") or {})
             kept = {n: len(held_waiting(box, n)) for n in stopped if n in held}
         except (LogDamage, OSError, NotStored, Problem) as error:
