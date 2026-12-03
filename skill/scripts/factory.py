@@ -1658,10 +1658,26 @@ class Log:
         return rows, warnings
 
 
-def inbox_rows(log, name, count=10, *, waived=(), deferred=None):
-    """The last count committed messages addressed to name, oldest first, each with that recipient's current
-    outcome: [(message, outcome)]. One validated snapshot; reads only (phase_3.md §7). Raises LogDamage."""
-    if type(count) is not int or count < 1:
+def inbox_ids(value):
+    intervals = []
+    for part in value.split(","):
+        if re.fullmatch(r"[0-9]+(?:-[0-9]+)?", part):
+            first, _, last = part.partition("-")
+            try:
+                start, end = int(first), int(last or first)
+            except ValueError:
+                pass
+            else:
+                if 0 < start <= end:
+                    intervals.append((start, end))
+                    continue
+        raise argparse.ArgumentTypeError("use positive message IDs or ascending ranges, separated by commas")
+    return intervals
+
+
+def inbox_rows(log, name, count=10, *, ids=None, waived=(), deferred=None):
+    """Return committed copies by count or ID range, oldest first, with their outcomes from one validated read."""
+    if ids is None and (type(count) is not int or count < 1):
         raise ValueError(f"count must be a positive integer, not {count!r}")
     if not (isinstance(name, str) and name):
         raise ValueError("a recipient name is needed")
@@ -1669,7 +1685,11 @@ def inbox_rows(log, name, count=10, *, waived=(), deferred=None):
     if deferred is not None:
         deferred.extend(deferred_lines(box, time.time(), name))
     originals = {r["id"]: r for r in records if r["t"] == "msg"}   # the box drops text once final; these keep it
-    chosen = [ident for ident in sorted(box.msgs) if name in box.msgs[ident]["to"]][-count:]
+    chosen = [ident for ident in sorted(box.msgs) if name in box.msgs[ident]["to"]]
+    if ids is None:
+        chosen = chosen[-count:]
+    else:
+        chosen = [ident for ident in chosen if any(start <= ident <= end for start, end in ids)]
     rows = []
     for ident in chosen:
         outcome = box.outcome(ident, name)
@@ -4082,7 +4102,7 @@ def cmd_say(args):
 
 def cmd_inbox(args):
     """Print committed messages addressed to the selected recipient."""
-    if args.count < 1:
+    if args.ids is None and args.count < 1:
         print("give a positive number of messages", file=sys.stderr)
         sys.exit(2)
     try:
@@ -4101,15 +4121,19 @@ def cmd_inbox(args):
             waived = None
             print(f"reply status unavailable: {error.what}", file=sys.stderr)
         deferred = []
-        rows = inbox_rows(open_log(state), name, args.count, waived=waived, deferred=deferred)
+        rows = inbox_rows(open_log(state), name, args.count, ids=args.ids, waived=waived, deferred=deferred)
     except Problem as error:
         print(f"{error.what}. {error.fix}", file=sys.stderr)
         sys.exit(2)
     except (LogDamage, HcError, OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(2)
-    if not rows:
+    found = {msg["id"] for msg, _ in rows}
+    missing = {start for start, end in args.ids or () if start == end} - found
+    if not rows and not missing:
         print(f"no messages for @{name}")
+    for ident in sorted(missing):
+        print(f"message {ident}: none for @{name}")
     for msg, outcome in rows:
         print(message_header(msg, name))
         for line in reply_lead(msg, name, None if name == cfg.operator["name"] else state,
@@ -6550,9 +6574,11 @@ def main(argv=None):
     st = sub.add_parser("status", help="members and whether they are running")
     common(st)
 
-    ib = sub.add_parser("inbox", help="print recent committed messages for a recipient")
+    ib = sub.add_parser("inbox", help="print committed messages for a recipient")
     ib.add_argument("count", nargs="?", type=int, default=10, help="last N messages (default 10)")
     ib.add_argument("--for", dest="for_name", help="recipient name (default: this member or the operator)")
+    ib.add_argument("--id", dest="ids", type=inbox_ids, metavar="N[,M][,A-B]",
+                    help="look up these message IDs and ranges instead of the last N messages")
     common(ib)
 
     bf = sub.add_parser("brief", help="print the team brief, a member's standing instructions (NAME), or --send it")

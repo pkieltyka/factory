@@ -7745,11 +7745,13 @@ class TeamLookupTests(unittest.TestCase):
         return {"factory.team": self.key, "factory.dir": str(state),
                 "factory.kind": "member", "factory.member": member}
 
-    def inbox(self, count=10, for_name=None):
+    def inbox(self, count=10, for_name=None, *, ids=None):
         out, err = io.StringIO(), io.StringIO()
         args = ["inbox", str(count), "--cwd", self.args.cwd]
         if for_name is not None:
             args.extend(["--for", for_name])
+        if ids is not None:
+            args.extend(["--id", ids])
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = 0
             try:
@@ -7852,6 +7854,35 @@ class TeamLookupTests(unittest.TestCase):
         self.assertIn("[factory note] [message 2 | to operator | sent ", self.inbox()[1])
         self.assertEqual(log.path.read_bytes(), original)
         self.assertEqual(self.inbox(count=0)[0], 2)
+
+    def test_inbox_by_numbers_and_ranges(self):
+        log = factory.open_log(self.make_state())
+        for name in ("lead-dev", "operator", "lead-dev", "lead-dev", "lead-dev"):
+            log.add("pm", [name], f"text for {name}")
+        before = log.path.read_bytes()
+        code, out, err = self.inbox(count=0, for_name="lead-dev", ids="3,1-3,1,5-99999999999")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(re.findall(r"^\[message (\d+) ", out, re.M), ["1", "3", "5"])
+        self.assertNotIn("text for operator", out)
+        self.assertEqual(log.path.read_bytes(), before)
+
+    def test_inbox_id_names_a_number_not_for_the_recipient(self):
+        log = factory.open_log(self.make_state())
+        log.add("operator", ["lead-dev"], "member only")
+        log.add("lead-dev", ["operator"], "operator only")
+        code, out, err = self.inbox(ids="1,2,99")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("message 1: none for @operator", out)
+        self.assertIn("message 99: none for @operator", out)
+        self.assertIn("operator only", out)
+        self.assertNotIn("member only", out)
+
+    def test_inbox_id_malformed_is_refused(self):
+        for ids in ("", "0", "1,", "a", "3-1", "1--3", "1-0"):
+            with self.subTest(ids=ids):
+                code, out, err = self.inbox(ids=ids)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("positive message IDs or ascending ranges", err)
 
     def test_pending_lines(self):
         state = self.make_state()
