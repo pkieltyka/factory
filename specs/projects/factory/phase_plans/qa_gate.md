@@ -42,16 +42,22 @@ A row may add `observed = true`: it is reported and compared, and never counts t
 | Command | What it does |
 |---|---|
 | `qa.py list` | Prints the checklist |
-| `qa.py run --fake` | Runs every `unit` row; rehearses each replay scenario with fake agents to prove the driver and its assertions still run. Rows that need real agents are `not_run` ("real mode only"). No login, no network: this is what CI runs |
+| `qa.py run --fake` | Runs every `unit` row and nothing else. Rows that need real agents are `not_run` ("real mode only"). It needs no `hc`, no login and no network |
+| `qa.py run --rehearse` | Runs each replay scenario with fake agents on a private real `hc` core, to prove the driver and its assertions still run. A rehearsal decides no row: it passes or fails as a whole, apart from the checklist |
 | `qa.py run --real [--only ID,...] [--evidence DIR]` | Also runs the live cases, the e2e run and the replay scenarios the selected rows need, each once, then judges. Started by a person outside any agent sandbox |
-| `qa.py judge DIR` | Judges a saved evidence folder again, with no agents |
+| `qa.py judge DIR` | Judges a saved run again, with no agents, from what was saved and nothing else |
 | `qa.py compare OLD NEW` | Prints only the rows whose verdict changed, gate rows first. Exit 1 when a gate row left `pass` |
 
 **Verdicts.** `pass`: the assertion held, and it cites the records it read (message numbers, terminal turns, log offsets). `fail`: the records contradict it. `not_run`: a precondition never held or the proof is missing, with the reason; it is never a pass. For a `live` row over several harnesses: any `fail` is `fail`, else any `not_run` is `not_run`, else `pass`.
 
-**The result file** is `tests/qa-results/<candidate sha>-<fake|real>.json`: the candidate SHA and Factory version, the SHA-256 of `qa.toml` and of the runner and driver files, each harness and model version, start and end times, and one row per check (ID, verdict, reason, record references, evidence path). Result files are small and are committed; they are the baselines.
+**One result file per attempt:** `tests/qa-results/<candidate sha>-<fake|real>-<run id>.json`, never overwritten. `compare` takes two files, or two candidate SHAs with a mode, and then uses the newest complete attempt of each unless one is named; an attempt that did not finish is kept and marked incomplete. Each file holds the candidate SHA and Factory version, the SHA-256 of `qa.toml` and of the runner and driver files, each harness and model version, start and end times, and one row per check (ID, verdict, reason, record references, evidence path). Result files are small and are committed, every attempt of a baseline run included.
 
 **Evidence** for a real run goes to `--evidence` (default `~/.local/state/factory-qa/<run id>/`, mode 700), never `/tmp` and never the repository. It holds what a judge needs: the cut-off `log.jsonl` with its offset and hash, `team.json` versions, outcomes, terminal records and screens, the keeper's beat, Git refs, and each agent's Factory command lines with their transcript line numbers. **A harness transcript is never copied:** its path and SHA-256 are recorded and the file stays where it is (the owner's rule after #253: a transcript may hold a login token). Anything an assertion needs from a transcript is extracted during the run into the evidence, as the matched lines' numbers and the Factory command they contain.
+
+**What `judge` can re-check.** It reads only what the run saved, and a row whose proof was not saved re-judges as `not_run`, with that as its reason.
+- A `unit` row: the saved test result.
+- A `live` or `e2e` row: the driver's own result file (`--json`), which holds each row's status and bounded proof. Those drivers judge during their run and remove their scratch team afterwards (`QATeam.close`, `tests/live.py` line 2718), so `judge` folds their saved rows again and does not recompute them. They are not changed for this.
+- A `replay` row: the assertion runs again on the evidence folder. For "what was typed to a member, and in which turn", command lines are not enough, so the run also saves, for each input a member's harness recorded: its transcript line number, the SHA-256 and length of its text, and the Factory header lines and fixed lead lines found in it (`[message N | from … | to … | sent …]`, `This replaces message …`, `Replaced before reaching you: …`). Those lines hold numbers, names and times only. They are read with the transcript readers `tests/live.py` already has; a harness without one leaves that assertion `not_run` for it.
 
 **Rules of a run**, checked by the runner before it starts anything real: the candidate is a clean detached checkout at the named SHA and only its `skill/scripts/factory.py` is used, by absolute path; a private `hc` core and rodeo; no installed Factory copy; the existing login, trust-entry and throwaway-directory rules of #173 and #174.
 
@@ -80,15 +86,18 @@ About thirty rows. The builder names the exact test for each `unit` row; every o
 | operator finds the command from the skill text | one row per scenario, `observed` | replay |
 | GitHub e2e; harnesses not yet run for a case | | `unexercised` |
 
-The five replay scenarios are the qa1 replay's four (`docs/qualification/qa1-replay-scenarios.md`, its owner prompts unchanged, its keeper kills kept inside the first two) and the qa2 replacement chain of #291.
+The five replay scenarios:
+- **`stale-review`, `stop-resume`, `question-two`:** the qa1 replay's scenarios 1 to 3 as last approved, which is `docs/qualification/qa1-replay-setup.md` including its "Run 4 changes": no member pushes, the owner's push of commit B is the runner's gated step, owner prompt 1 starts "There's a newer commit on fix.", every prompt's conditions are checked right before typing, and a replacement the operator makes before the prompt is scored "right command, unprompted". The two keeper kills stay inside the first two scenarios.
+- **`updates`:** scenario 4's owner prompts unchanged, with Factory's assertions rewritten for #288, because the old ones expect the index block that #288 removes: (a) pm's two notes are stored as updates for the operator, nothing is typed into the operator's pane and its turn does not rise; (b) the input that carries lead-dev's next ordinary report also carries both notes as whole messages, each with its header, in number order; (c) all three then read `delivered` at one turn. Whether the operator's answer to the second prompt contains both notes is `observed`.
+- **`replace-chain`:** new, from #291. A busy Codex member has A waiting; B replaces A; C, ordinary, refers to "message A". Its next input holds B with `Replaced before reaching you: #A` and never A's header; `inbox --id A` prints A's text.
 
 ## Build order and tests
 
 1. `qa.toml`, `qa.py list`, and `QaGateTests` in `tests/test_factory.py`: IDs unique and well formed; every `unit` row names a test that exists; every `live` row names a case and subcase in `live.CASES`; every `replay` row names a scenario and an assertion that exist; an `unexercised` row has a reason.
-2. `run --fake`, the result file and `compare`: `test_not_run_is_never_pass`; `test_live_row_folds_harnesses`; `test_compare_prints_only_changes`; `test_compare_fails_when_a_gate_row_leaves_pass`; `test_observed_row_never_fails_the_gate`; `test_result_names_candidate_checks_and_runner`.
-3. `tests/replay.py` with the five scenarios and their assertions, each rehearsed with fake agents: `test_each_scenario_rehearses`; `test_unmet_gate_is_not_run`; `test_judge_again_gives_the_same_verdicts`; `test_no_transcript_is_copied`.
+2. `run --fake`, the result file and `compare`: `test_a_second_attempt_never_overwrites_the_first` (a fail or `not_run`, then a pass, on one SHA: both files stay, and `compare` picks the newer complete one unless told otherwise); `test_not_run_is_never_pass`; `test_live_row_folds_harnesses`; `test_compare_prints_only_changes`; `test_compare_fails_when_a_gate_row_leaves_pass`; `test_observed_row_never_fails_the_gate`; `test_result_names_candidate_checks_and_runner`.
+3. `tests/replay.py` with the five scenarios and their assertions. In the plain suite, each assertion is tested on a small saved evidence folder kept under `tests/`: `test_each_assertion_passes_and_fails_on_saved_evidence`; `test_unmet_gate_is_not_run`; `test_judge_gives_the_same_verdicts_with_scratch_and_transcripts_gone`; `test_row_without_saved_proof_rejudges_as_not_run`; `test_no_transcript_is_copied`. With `FACTORY_TEST_HC=real`: `test_each_scenario_rehearses`.
 4. `run --real` and `judge`; the run's rules refused when broken (`test_real_run_refuses_a_dirty_or_moved_candidate`).
-5. CI: the `Tests` workflow runs `python3 tests/qa.py run --fake`.
+5. CI, with no new set-up: the `test` and `test-python311` jobs run `python3 tests/qa.py run --fake` (unit rows only). The rehearsals run in the `test-real-hc` job, which already installs `hc`, as part of the suite under `FACTORY_TEST_HC=real`. That job has no rodeo: in a rehearsal the owner's prompts are typed through an `hc` attach to the operator's terminal, the way the driver already types into a member's pane; rodeo is required only for a real run. (To verify before step 3, owner lead-dev-2: that the driver's attach path works for the operator's terminal without rodeo.)
 6. `AGENTS.md`, new, one short section "How to test": the unit suite, `qa.py run --fake`, `qa.py run --real` and its rules (a person starts it outside the sandbox; private core; candidate script only; evidence outside `/tmp`), `qa.py compare`, and the growth rule below.
 
 ## How it is used and how it grows
