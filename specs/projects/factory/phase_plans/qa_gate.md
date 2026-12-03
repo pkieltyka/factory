@@ -8,7 +8,7 @@ Base: master `671ffa4`; built after #288 merges, on `peter/qa-gate`. Built by le
 
 ## Decision
 
-- **`tests/qa/checks.toml`** is the checklist: one row per rule, with a stable ID.
+- **`tests/qa.toml`** is the checklist: one row per rule, with a stable ID.
 - **`tests/qa.py`** is a thin runner. It runs what each row names, writes one result file per run, and compares two result files.
 - **Verdicts come from saved records, computed by code.** The agents in a run are what is tested; none of them judges.
 - **Scenario steps are Python.** The checklist lists checks, not steps.
@@ -49,7 +49,7 @@ A row may add `observed = true`: it is reported and compared, and never counts t
 
 **Verdicts.** `pass`: the assertion held, and it cites the records it read (message numbers, terminal turns, log offsets). `fail`: the records contradict it. `not_run`: a precondition never held or the proof is missing, with the reason; it is never a pass. For a `live` row over several harnesses: any `fail` is `fail`, else any `not_run` is `not_run`, else `pass`.
 
-**The result file** is `tests/qa/results/<candidate sha>-<fake|real>.json`: the candidate SHA and Factory version, the SHA-256 of `checks.toml` and of the runner and driver files, each harness and model version, start and end times, and one row per check (ID, verdict, reason, record references, evidence path). Result files are small and are committed; they are the baselines.
+**The result file** is `tests/qa-results/<candidate sha>-<fake|real>.json`: the candidate SHA and Factory version, the SHA-256 of `qa.toml` and of the runner and driver files, each harness and model version, start and end times, and one row per check (ID, verdict, reason, record references, evidence path). Result files are small and are committed; they are the baselines.
 
 **Evidence** for a real run goes to `--evidence` (default `~/.local/state/factory-qa/<run id>/`, mode 700), never `/tmp` and never the repository. It holds what a judge needs: the cut-off `log.jsonl` with its offset and hash, `team.json` versions, outcomes, terminal records and screens, the keeper's beat, Git refs, and each agent's Factory command lines with their transcript line numbers. **A harness transcript is never copied:** its path and SHA-256 are recorded and the file stays where it is (the owner's rule after #253: a transcript may hold a login token). Anything an assertion needs from a transcript is extracted during the run into the evidence, as the matched lines' numbers and the Factory command they contain.
 
@@ -84,7 +84,7 @@ The five replay scenarios are the qa1 replay's four (`docs/qualification/qa1-rep
 
 ## Build order and tests
 
-1. `checks.toml`, `qa.py list`, and `QaGateTests` in `tests/test_factory.py`: IDs unique and well formed; every `unit` row names a test that exists; every `live` row names a case and subcase in `live.CASES`; every `replay` row names a scenario and an assertion that exist; an `unexercised` row has a reason.
+1. `qa.toml`, `qa.py list`, and `QaGateTests` in `tests/test_factory.py`: IDs unique and well formed; every `unit` row names a test that exists; every `live` row names a case and subcase in `live.CASES`; every `replay` row names a scenario and an assertion that exist; an `unexercised` row has a reason.
 2. `run --fake`, the result file and `compare`: `test_not_run_is_never_pass`; `test_live_row_folds_harnesses`; `test_compare_prints_only_changes`; `test_compare_fails_when_a_gate_row_leaves_pass`; `test_observed_row_never_fails_the_gate`; `test_result_names_candidate_checks_and_runner`.
 3. `tests/replay.py` with the five scenarios and their assertions, each rehearsed with fake agents: `test_each_scenario_rehearses`; `test_unmet_gate_is_not_run`; `test_judge_again_gives_the_same_verdicts`; `test_no_transcript_is_copied`.
 4. `run --real` and `judge`; the run's rules refused when broken (`test_real_run_refuses_a_dirty_or_moved_candidate`).
