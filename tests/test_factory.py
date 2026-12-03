@@ -12927,6 +12927,11 @@ class QaGateTests(unittest.TestCase):
             (drop, {**self.DROP_ONE, "drop_output": "message 4 for @lead-dev: dropped"}, "pass", "not_run"),
             (drop, {**self.DROP_ONE, "outcomes": [["dropped", "dropped by @operator"], ["delivered", None],
                                                   ["delivered", None]]}, "fail", "fail"),  # the wrong one dropped
+            (waiting, {**self.REPLACE_WAITING, "outcomes": {}}, "fail", "not_run"),          # @reviewer's QA-027
+            (drop, {**self.DROP_ONE, "ids": []}, "fail", "not_run"),
+            (drop, {**self.DROP_ONE, "drop_exit": None}, "fail", "not_run"),
+            (waiting, {**self.REPLACE_WAITING, "outcomes": {"old": ["dropped", "replaced by message 4"],
+                                                             "new": None}}, "fail", "not_run"),
         ]
         for check, proof, status, expected in cases:
             with self.subTest(check=check["subcase"], proof=proof, status=status):
@@ -12997,6 +13002,8 @@ class QaGateTests(unittest.TestCase):
             quiet = _qa_check(id="QA-006", by="live", case=15, subcase="linked-replies", fact="quiet-names-missing",
                               role="operator", harnesses=["claude"])
             for proof, expected in (({"note": 5}, "not_run"),
+                                    ({"note": 5, "quiet_delivered": None, "quiet_only_missing_reviewer": True},
+                                     "not_run"),                                             # @reviewer's case 15
                                     ({"note": 5, "quiet_delivered": True, "quiet_only_missing_reviewer": False}, "fail"),
                                     ({"note": 5, "quiet_delivered": True, "quiet_only_missing_reviewer": True}, "pass")):
                 with self.subTest(fact_proof=proof):
@@ -13183,15 +13190,31 @@ class QaGateTests(unittest.TestCase):
                       records=records, snapshots=snapshots, events=events,
                       inputs=[_typed(records, "lead-dev", [5])])
 
-    def _question(self, root, *, named=True):
+    def _question(self, root, *, named=True, names_lead=False, delivered=True, answered=True):
         records = [*_msg(3, "operator", ["pm"], "which command?", needs_reply=True),
                    *_msg(4, "operator", ["lead-dev"], "which command?", needs_reply=True),
-                   *_msg(5, "lead-dev", ["operator"], "git status", reply_to=[4]),
                    _out(3, "pm", "delivered", term="t5", turn=1, started=True)]
-        text = "team quiet for 30s: ...\n" + ("pm has not sent a linked reply to #3 (from operator).\n" if named else "")
+        if answered:
+            records += _msg(5, "lead-dev", ["operator"], "git status", reply_to=[4])
+        text = ("team quiet for 30s: ...\n" + ("pm has not sent a linked reply to #3 (from operator).\n" if named else "")
+                + ("lead-dev has not sent a linked reply to #4 (from operator).\n" if names_lead else ""))
         records += [{"t": "msg", "id": 6, "at": "x", "from": "factory", "to": ["operator"], "kind": "note",
                      "text": text, "meta": {"what": "quiet"}}, {"t": "ok", "id": 6}]
+        if delivered:
+            records.append(_out(6, "operator", "delivered", term="t1", turn=4, started=True))
         return _saved(root, facts={"Q_pm": 3, "Q_lead": 4, "quiet_note": 6}, records=records)
+
+    def test_the_quiet_note_row_needs_its_set_up_and_delivery(self):
+        """@reviewer's QA-038 reproductions: an undelivered note, and no linked answer from lead-dev, are not_run."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for label, kwargs, expected in (("undelivered", {"delivered": False}, "not_run"),
+                                            ("no answer", {"answered": False}, "not_run"),
+                                            ("names lead-dev", {"names_lead": True}, "fail"),
+                                            ("names nobody", {"named": False}, "fail"), ("as set up", {}, "pass")):
+                with self.subTest(label):
+                    status, reason, _ = replay.quiet_note_names_missing_reply(self._question(root / label, **kwargs))
+                    self.assertEqual(status, expected, reason)
 
     def test_each_assertion_passes_and_fails_on_saved_evidence(self):
         cases = [
@@ -13263,6 +13286,72 @@ class QaGateTests(unittest.TestCase):
             elsewhere = {**_typed(records, "lead-dev", [3]), "member": "operator", "line": 30}
             (quoted / "inputs.json").write_text(json.dumps([*own, elsewhere]))
             self.assertEqual(replay.replaced_before_reaching_you(quoted)[0], "pass")   # A quoted elsewhere: not typed
+            unknown = {**_typed(records, "lead-dev", [3]), "member": None, "line": 40}
+            (quoted / "inputs.json").write_text(json.dumps([*own, unknown]))
+            status, reason, _ = replay.replaced_before_reaching_you(quoted)   # A in a session that may be lead-dev's
+            self.assertEqual(status, "not_run")
+            self.assertIn("unidentified session holds envelopes addressed to lead-dev", reason)
+            manifest = json.loads((quoted / "manifest.json").read_text())
+            (quoted / "inputs.json").write_text(json.dumps(own))
+            formation = {"operator": {"harness": "claude"}, "members": {"lead-dev": {"harness": "codex"}}}
+            for transcripts, expected in (([{"harness": "codex", "member": "lead-dev"},
+                                            {"harness": "claude", "member": None}], "pass"),
+                                          ([{"harness": "codex", "member": "lead-dev"},
+                                            {"harness": "codex", "member": None}], "not_run")):
+                with self.subTest(transcripts=transcripts):
+                    (quoted / "manifest.json").write_text(json.dumps({**manifest, "formation": formation,
+                                                                       "transcripts": transcripts}))
+                    status, reason, _ = replay.replaced_before_reaching_you(quoted)
+                    self.assertEqual(status, expected, reason)
+                    if expected == "not_run":
+                        self.assertEqual(reason, "an unidentified codex session could be lead-dev's")
+
+    def test_typed_claims_need_every_delivered_kind_covered(self):
+        """@reviewer: a delivered brief to a member with no input record makes "nothing typed twice" not_run; once
+        the brief is covered, a brief delivered twice is a fail."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            folder = self._stale(root / "brief")
+            log = next(folder.glob("snap-*-cutoff")) / "log.jsonl"
+            brief = [{"t": "msg", "id": 7, "at": "x", "from": "operator", "to": ["lead-dev"], "kind": "brief",
+                      "text": "standing instructions"}, {"t": "ok", "id": 7},
+                     _out(7, "lead-dev", "delivered", term="t3", turn=1, started=True)]
+            with log.open("a") as stream:
+                stream.write("".join(json.dumps(r) + "\n" for r in brief))
+            status, reason, _ = replay.keeper_restart_repeats_nothing(folder)
+            self.assertEqual(status, "not_run")
+            self.assertIn("no recorded input from lead-dev's own sessions", reason)
+            records = [json.loads(line) for line in log.read_text().splitlines()]
+            inputs = json.loads((folder / "inputs.json").read_text())
+            (folder / "inputs.json").write_text(json.dumps([*inputs, _typed(records, "lead-dev", [7], line=2)]))
+            self.assertEqual(replay.keeper_restart_repeats_nothing(folder)[0], "pass")
+            with log.open("a") as stream:
+                stream.write(json.dumps(_out(7, "lead-dev", "delivered", term="t8", turn=1, started=True)) + "\n")
+            status, reason, _ = replay.keeper_restart_repeats_nothing(folder)
+            self.assertEqual(status, "fail")
+            self.assertIn("(7, 'lead-dev')", reason)
+        self.assertIn("delivered or typed twice", {c["id"]: c for c in qa.load()}["QA-035"]["rule"])
+
+    def test_an_unreadable_log_line_is_not_run_and_other_rows_stand(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            evidence = root / "evidence"
+            folder = self._replace_chain(evidence / "replay" / "replace-chain")
+            with next(folder.glob("snap-*-cutoff")).joinpath("log.jsonl").open("a") as log:
+                log.write('{"t": "out", "id": 3, "to": "lead-dev", "o": "deliv')
+            for fn in replay.SCENARIOS["replace-chain"].assertions.values():
+                status, reason, _ = fn(folder)
+                self.assertEqual(status, "not_run")
+                self.assertRegex(reason, r"cutoff/log.jsonl line \d+ cannot be read")
+            (evidence / "unit.json").write_text(json.dumps({"A.t": {"status": "pass"}}))
+            rows = qa.judge_folder(evidence, [_qa_check(id="QA-001", by="unit", test="A.t"),
+                                              _qa_check(id="QA-002", by="replay", scenario="replace-chain",
+                                                        **{"assert": "replaced_before_reaching_you"})], "real")
+            self.assertEqual([r["verdict"] for r in rows], ["pass", "not_run"])
+            stop = self._stop(root / "stop")
+            with next(stop.glob("snap-*-after-prompt-1")).joinpath("log.jsonl").open("a") as log:
+                log.write("{not json\n")
+            self.assertIn("after-prompt-1/log.jsonl", replay.held_through_cancel_and_resume(stop)[1])
         sources = [("codex", pathlib.Path("rollout-2026-12-03T12-21-26-01a23cec.jsonl")),
                    ("claude", pathlib.Path("da289521.jsonl")), ("claude", pathlib.Path("ffff0000.jsonl"))]
         values = {"lead-dev": {"01a23cec"}, "reviewer": {"1234"}}
@@ -13291,7 +13380,15 @@ class QaGateTests(unittest.TestCase):
     def test_each_attempt_has_its_own_evidence_folder(self):
         check = _qa_check(id="QA-001", by="live", case=16, subcase="deferred-update", role="operator",
                           harnesses=["claude"])
-        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory(dir=qa.ROOT.parent) as outside:
+        def outside_both():
+            """A writable place that is neither under /tmp nor in a checkout, wherever this checkout lives."""
+            for base in (pathlib.Path.home() / ".cache", pathlib.Path.home(), qa.ROOT.parent):
+                base = base.resolve()
+                if (base.is_dir() and os.access(base, os.W_OK) and pathlib.Path("/tmp") not in (base, *base.parents)
+                        and qa.ROOT.resolve() not in (base, *base.parents)):
+                    return base
+            self.skipTest("no writable folder outside /tmp and the checkout")
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory(dir=outside_both()) as outside:
             root = pathlib.Path(outside)
             first = root / "first"
             first.mkdir()

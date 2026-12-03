@@ -287,24 +287,41 @@ def _deferred_overflow(p):
 # (case, subcase) or (case, subcase, fact) -> a predicate over the saved proof that checks values and how they
 # relate. live.PROOF_NEEDED only names fields, so it is never one; live.REJUDGE and live.BETWEEN_TURNS are reused
 # where they have the subcase. A fact row (case 15) judges one named fact of a proof that holds several.
-# Each entry: the proof fields the rule reads (all must be saved: else the proof is incomplete), and the predicate.
+# Each entry: the paths the rule reads, then its predicate. A dotted path ("outcomes.old") steps into dicts; it is
+# present when every step exists and the last value is not None (a driver writes None for what it could not observe).
+# A trailing + also needs a non-empty list, dict or string, where empty would mean nothing was observed; without it,
+# empty is itself the observation (markers_before_release must be [] for a pass). Any absent path is not_run.
 LIVE_VALIDATORS = {
-    (11, "replace-waiting"): (("queued_before_replace", "say_line", "old", "new", "outcomes"), _replace_waiting),
-    (11, "drop-one"): (("ids", "outcomes", "queued_before_drop", "drop_exit", "drop_output"), _drop_one),
+    (11, "replace-waiting"): (("queued_before_replace", "say_line", "old", "new", "outcomes.old", "outcomes.new"),
+                              _replace_waiting),
+    (11, "drop-one"): (("ids+", "outcomes+", "queued_before_drop", "drop_exit", "drop_output+"), _drop_one),
     (12, "cancel-report"): (("reports", "queued_held", "held_until_release", "release_exit", "held_action_count",
-                             "task_finished_after_notice", "notice_outcome"), _cancel_report),
-    (13, "envelope"): (("outcomes", "same_inbox", "reply_ids", "ordinary_seen", "note_seen"), _envelope),
-    (14, "batch"): (("deliveries", "terminal", "working_at_release", "outcomes_before_release",
+                             "task_finished_after_notice", "notice_outcome+"), _cancel_report),
+    (13, "envelope"): (("outcomes+", "same_inbox", "reply_ids", "ordinary_seen", "note_seen"), _envelope),
+    (14, "batch"): (("deliveries+", "terminal+", "working_at_release", "outcomes_before_release+",
                      "markers_before_release", "start_turn", "inputs_with_all_headers", "action_order"), _batch),
-    (15, "linked-replies", "linked-answer"): (("answers", "deliveries", "seen"), _linked_answer),
+    (15, "linked-replies", "linked-answer"): (("answers", "deliveries+", "seen"), _linked_answer),
     (15, "linked-replies", "quiet-names-missing"): (("note", "quiet_delivered", "quiet_only_missing_reviewer"),
                                                     _quiet_names_missing),
-    (15, "linked-replies", "waiver-survives-restart"): (("waive_exit", "keeper_restart", "closed_after_restart"),
+    (15, "linked-replies", "waiver-survives-restart"): (("waive_exit", "keeper_restart+", "closed_after_restart"),
                                                         _waiver_survives_restart),
-    (16, "deferred-update"): (("keeper_restart", "absent", "inbox_proved", "queued", "deliveries", "updates", "wake",
+    (16, "deferred-update"): (("keeper_restart+", "absent", "inbox_proved", "queued+", "deliveries+", "updates+", "wake",
                                "before_turn", "after_turn", "full_envelopes"), _deferred_update),
-    (16, "deferred-overflow"): (("update", "quiet_counted", "before", "after", "waking_receipt", "separate_inputs"),
-                                _deferred_overflow)}
+    (16, "deferred-overflow"): (("update", "quiet_counted", "before.o", "after.o", "waking_receipt.o",
+                                 "separate_inputs"), _deferred_overflow)}
+
+
+def proof_has(proof, path):
+    """Whether a saved proof holds this path (see LIVE_VALIDATORS)."""
+    needs_content = path.endswith("+")
+    value = proof
+    for step in path.rstrip("+").split("."):
+        if not isinstance(value, dict) or step not in value:
+            return False
+        value = value[step]
+    if value is None:
+        return False
+    return not needs_content or (isinstance(value, (list, dict, str)) and len(value) > 0)
 
 
 def live_key(check):
@@ -312,8 +329,8 @@ def live_key(check):
 
 
 def live_validator(check, live=None):
-    """(the proof fields the rule needs, its predicate) for a live row, or None. live.py's REJUDGE and BETWEEN_TURNS
-    predicates name no fields: their own checks decide completeness."""
+    """(the paths it reads, predicate) for a live row, or None. live.py's REJUDGE and BETWEEN_TURNS predicates name
+    no paths: their own checks decide completeness."""
     key = live_key(check)
     if key in LIVE_VALIDATORS:
         return LIVE_VALIDATORS[key]
@@ -338,8 +355,8 @@ def judge_live_row(check, saved, live=None):
     proof = saved.get("proof")
     if not isinstance(proof, dict) or not proof:
         return "not_run", "no saved proof"
-    fields, predicate = live_validator(check, live)
-    absent = [name for name in fields if name not in proof]
+    paths, predicate = live_validator(check, live)
+    absent = [path.rstrip("+") for path in paths if not proof_has(proof, path)]
     if absent:
         return "not_run", f"the saved proof lacks {', '.join(absent)}"
     try:

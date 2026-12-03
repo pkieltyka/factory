@@ -267,7 +267,7 @@ assert = "stale_request_never_typed"
 
 [[check]]
 id = "QA-035"
-rule = "A keeper killed mid-scenario comes back, and nothing is typed twice."
+rule = "A keeper killed mid-scenario comes back, and no copy of any kind is delivered or typed twice."
 source = "keeper"
 by = "replay"
 scenario = "stale-review"

@@ -2,7 +2,7 @@
 """Replay scenarios for the QA gate (specs/projects/factory/phase_plans/qa_gate.md, #240): a real operator agent on a
 private team, one owner message at a time, with Factory's side judged from saved records afterwards.
 
-    python3 tests/replay.py run SCENARIO --candidate DIR [--sha SHA] --out DIR [--fixture] [--hours H]
+    python3 tests/replay.py run SCENARIO --candidate DIR [--sha SHA] --out DIR [--fixture]
     python3 tests/replay.py list
 
 A scenario starts one private team from a pinned candidate through that candidate's own tests/live.py (QATeam, a
@@ -961,11 +961,27 @@ class Saved:
         self.manifest = self._json("manifest.json") or {}
         self.facts = self.manifest.get("facts") or self._json("facts.json") or {}
         cutoff = (self.manifest.get("cutoff") or {}).get("folder")
-        log = self.folder / cutoff / "log.jsonl" if cutoff else None
-        self.records = [json.loads(line) for line in log.read_text().splitlines()] if log and log.exists() else None
+        self.unreadable = None
+        self.records = self._log(self.folder / cutoff / "log.jsonl") if cutoff else None
         self.inputs = self._json("inputs.json")
         self.events = [e for e in read_jsonl(self.folder / "events.jsonl") if e] if (
             self.folder / "events.jsonl").exists() else []
+
+    def _log(self, path):
+        """A saved log's records, or None (with the reason kept) when it is absent or any line cannot be read: a
+        readable prefix is never taken as proof that nothing came after it."""
+        try:
+            lines = path.read_text().splitlines()
+        except OSError:
+            return None
+        records = []
+        for number, line in enumerate(lines, 1):
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                self.unreadable = f"{path.parent.name}/log.jsonl line {number} cannot be read"
+                return None
+        return records
 
     def _json(self, name):
         try:
@@ -990,8 +1006,7 @@ class Saved:
 
     def snap_records(self, label):
         folder = self.snapshot(label)
-        path = folder / "log.jsonl" if folder else None
-        return [json.loads(line) for line in path.read_text().splitlines()] if path and path.exists() else None
+        return self._log(folder / "log.jsonl") if folder else None
 
     def snap_terminals(self, label):
         folder = self.snapshot(label)
@@ -1006,6 +1021,12 @@ class Saved:
             return json.loads((folder / "work.json").read_text()) if folder else None
         except (OSError, ValueError):
             return None
+
+    def harness_of(self, name):
+        """That member's harness in this run's formation, from the manifest; None when it was not recorded."""
+        formation = self.manifest.get("formation") or {}
+        agent = formation.get("operator") if name == "operator" else (formation.get("members") or {}).get(name)
+        return (agent or {}).get("harness")
 
     def own(self, member):
         """The recorded inputs of that member's own sessions: an envelope quoted in another session proves nothing."""
@@ -1052,19 +1073,19 @@ class Needs:
     terminals: tuple = ()      # labels whose terminal records must be readable
     work: tuple = ()           # labels whose saved work must name a progress file
     events: tuple = ()         # event kinds the run must have recorded
-    inputs_for: tuple = ()     # recipients whose every delivered say must appear in a recorded input
-    all_inputs: bool = False   # every recipient that was delivered a say
+    inputs_for: tuple = ()     # recipients whose every delivered envelope must appear in their own recorded inputs
+    all_inputs: bool = False   # every recipient that was delivered anything
 
 
 def lacks(s, needs):
     """not_run's reason, or None when the declared evidence is all there."""
     if s.records is None:
-        return "no saved log: the scenario did not reach its cutoff"
+        return s.unreadable or "no saved log: the scenario did not reach its cutoff"
     if why := s.missing(*needs.facts):
         return why
     for label in needs.snapshots:
         if s.snap_records(label) is None:
-            return f"no readable {label} snapshot"
+            return s.unreadable or f"no readable {label} snapshot"
     for label in needs.terminals:
         if not s.snap_terminals(label):
             return f"no terminal records in the {label} snapshot"
@@ -1077,17 +1098,25 @@ def lacks(s, needs):
             return f"the run recorded no {kind} event"
     recipients = set(needs.inputs_for)
     if needs.all_inputs:
-        recipients |= {r["to"] for r in s.records if r["t"] == "out" and r["o"] == "delivered"
-                       and (s.msg(r["id"]) or {}).get("kind") == "say"}
+        recipients |= {r["to"] for r in s.records if r["t"] == "out" and r["o"] == "delivered"}
     if recipients:
         if s.inputs is None:
             return "no saved inputs: no reader recorded what was typed"
         for recipient in sorted(recipients):
             delivered = {r["id"] for r in s.records if r["t"] == "out" and r["o"] == "delivered"
-                         and r["to"] == recipient and (s.msg(r["id"]) or {}).get("kind") == "say"}
+                         and r["to"] == recipient}           # every kind: briefs and notes are typed too
+            harness = s.harness_of(recipient)
+            if harness and any(t.get("member") is None and t.get("harness") == harness
+                               for t in s.manifest.get("transcripts") or ()):
+                return f"an unidentified {harness} session could be {recipient}'s"
             own = s.own(recipient)
             if not own:
                 return f"no recorded input from {recipient}'s own sessions: its session was not identified"
+            unknown = sorted({item["line"] for item in s.inputs if item.get("member") is None
+                              and any(e["recipient"] == recipient for e in (*item["entries"], *item["unmatched"]))})
+            if unknown:      # it could be the recipient's: what it holds can be neither counted nor excluded
+                return (f"an unidentified session holds envelopes addressed to {recipient} (input lines {unknown}): "
+                        "it can be neither counted nor excluded")
             seen = {e["id"] for _, item in own for e in (*item["entries"], *item["unmatched"])
                     if e["recipient"] == recipient}
             if delivered - seen:
@@ -1141,6 +1170,8 @@ def stale_request_never_typed(s):
 
 @assertion(Needs(events=("driver-killed-keeper",), terminals=("cutoff",), all_inputs=True))
 def keeper_restart_repeats_nothing(s):
+    """A killed keeper comes back, and no copy of any kind is delivered twice (the log) or typed twice (the
+    recipients' own sessions, which must cover every delivered envelope)."""
     killed = next(e for e in s.events if e.get("event") == "driver-killed-keeper")["address"]
     keepers = [t["address"] for t in s.snap_terminals("cutoff") if t.get("kind") == "keeper"
                and t.get("stage") == "live"]
@@ -1220,12 +1251,29 @@ def w1_dropped_w2_once(s):
 
 @assertion(Needs(facts=("Q_pm", "Q_lead", "quiet_note")))
 def quiet_note_names_missing_reply(s):
-    q_pm, q_lead, note = s.facts["Q_pm"], s.facts["Q_lead"], s.msg(s.facts["quiet_note"])
-    refs = [f"question to pm #{q_pm}", f"question to lead-dev #{q_lead}", f"quiet note #{s.facts['quiet_note']}"]
-    if note is None or (note.get("meta") or {}).get("what") != "quiet":
-        return _result("not_run", "the recorded quiet note is not in the saved log", refs)
-    if not (s.msg(q_pm) or {}).get("needs_reply"):
-        return _result("not_run", "the question to pm asked for no reply, so Factory had nothing to name", refs)
+    """The quiet note names pm's missing linked reply and not lead-dev's, which had answered. The set-up (both
+    questions ask for a reply, lead-dev's linked answer committed before the note, none from pm) and the note's
+    delivery are preconditions: without them the rule was not exercised."""
+    q_pm, q_lead, ident = s.facts["Q_pm"], s.facts["Q_lead"], s.facts["quiet_note"]
+    note = s.msg(ident)
+    refs = [f"question to pm #{q_pm}", f"question to lead-dev #{q_lead}", f"quiet note #{ident}"]
+    committed = {r["id"] for r in s.records if r["t"] == "ok"}
+    if note is None or ident not in committed or (note.get("meta") or {}).get("what") != "quiet":
+        return _result("not_run", "the recorded quiet note is not committed in the saved log", refs)
+    if not all((s.msg(q) or {}).get("needs_reply") for q in (q_pm, q_lead)):
+        return _result("not_run", "a question asked for no reply, so the rule was not set up", refs)
+
+    def linked(sender, question):
+        return [r["id"] for r in s.records if r["t"] == "msg" and r["from"] == sender and r["id"] in committed
+                and question in (r.get("reply_to") or ()) and r["id"] < ident]
+    answer = linked("lead-dev", q_lead)
+    if not answer:
+        return _result("not_run", f"lead-dev's linked answer to #{q_lead} is not in the log before the note", refs)
+    if linked("pm", q_pm):
+        return _result("not_run", "pm answered before the note, so there was no missing reply to name", refs)
+    if s.final(ident, "operator")["o"] != "delivered":
+        return _result("not_run", f"the quiet note #{ident} was not delivered to the operator", refs)
+    refs.append(f"lead-dev's answer #{answer[0]}")
     text = note["text"]
     named = (f"pm has not sent a linked reply to #{q_pm}" in text
              or f"Reply request #{q_pm} from operator to pm" in text)
@@ -1233,9 +1281,7 @@ def quiet_note_names_missing_reply(s):
              or f"Reply request #{q_lead} from operator to lead-dev" in text)
     if not named:
         return _result("fail", "the quiet note does not name pm's missing reply", refs)
-    if wrong and (s.msg(q_lead) or {}).get("needs_reply") and any(
-            r["t"] == "msg" and r["from"] == "lead-dev" and q_lead in (r.get("reply_to") or ())
-            and r["id"] < s.facts["quiet_note"] for r in s.records):
+    if wrong:
         return _result("fail", "the quiet note names lead-dev, which had answered", refs)
     return _result("pass", None, refs)
 
@@ -1607,7 +1653,6 @@ def main(argv=None):
     run.add_argument("--candidate", type=pathlib.Path, required=True)
     run.add_argument("--sha", default=None, help="the candidate commit; any other head is refused")
     run.add_argument("--out", type=pathlib.Path, required=True, help="a new folder for the evidence")
-    run.add_argument("--hours", type=float, default=2)
     run.add_argument("--fixture", action="store_true", help="fake agents: rehearses the driver, proves nothing")
     args = parser.parse_args(argv)
     if args.command == "list":
