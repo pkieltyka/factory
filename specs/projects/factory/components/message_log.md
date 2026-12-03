@@ -229,7 +229,7 @@ Computed by `Box` from committed records only, so a crash between two steps of t
 
 ### `say`: waiting for outcomes
 
-After `add` returns `(id, offset, _)`, `say` calls `read(offset)` every 0.2 s and applies the records to a box that holds only its own message, until every recipient's outcome is final or is `queued` with a reason other than `waiting`, or `SAY_WAIT` seconds pass. A recipient still `sending` or `queued (waiting)` at the deadline is printed as such.
+After `add` returns `(id, offset, _)`, `say` calls `read(offset)` every 0.2 s and applies the records to a box that holds only its own message, until every ordinary recipient's outcome is final or is `queued` with a reason other than `waiting`, or `SAY_WAIT` seconds pass. A recipient still `sending` or `queued (waiting)` at the deadline is printed as such.
 
 ### Message files (§8.7)
 
@@ -240,15 +240,15 @@ A file is **managed** when its parent directory is exactly `<state>/messages/<se
 
 ### Delivery claims
 
-An indexed deferred update uses the same queue, claim and settlement records as an ordinary message. The update is claimed with at least one ordinary waking envelope and receives a result only when its own ID is in the submitted index. The inbox labels a delivered copy as listed and still prints its original full text. The receipt does not increment the waking-delivery count.
+A deferred copy uses the same queue, claim and settlement records as an ordinary message. It is claimed with an ordinary message to the operator and receives an outcome for its own full envelope. The anchor's delivered record can carry `missed`, a list of distinct IDs for that recipient. The keeper treats those missed updates as ordinary on the next claim and after replay.
 
 `claim_many(box, recipient, messages, term)` refreshes the log under the directory lock and validates all selected copies as still committed, unchanged and queued before writing any `sending` record. An unrelated append does not invalidate the selection. It returns the claimed messages in order for rendering after the lock. A write failure types nothing. The log has no batch record or batch ID. Every ID keeps its own outcome.
 
 ### `inbox` output
 
-`inbox_rows(log, name, count)` selects the rows from one validated snapshot, keeping each message's original text after its outcomes are final.
+`inbox_rows(log, name, count, ids=…)` selects the rows from one validated snapshot, keeping each message's original text after its outcomes are final.
 
-`inbox [N] [--for NAME]` reads the whole log and prints the last N committed messages whose `to` contains the name, oldest first:
+`inbox [N] [--for NAME] [--id N[,M][,A-B]]` reads the whole log and prints the last N committed messages, or filters by the requested numbers and ranges. It shows only messages addressed to that recipient, oldest first.
 
 ```
 [message 42 | from lead-dev | to operator | sent 2026-11-26T17:00:00Z]
@@ -256,7 +256,7 @@ Outcome: delivered
     status: done …
 ```
 
-The `Outcome:` line is that recipient's current outcome (`queued (blocked)` with its reason; `dropped (<why>)`). A waiting copy that a later message replaces reads `replaced by message M, not delivered` until the keeper drops it, and a message that replaces one sent to this recipient adds `; replaces N` (#243). With no match: `no messages for @NAME`.
+The `Outcome:` line is that recipient's current outcome (`queued (blocked)` with its reason; `dropped (<why>)`). A waiting copy that a later message replaces reads `replaced by message M, not delivered` until the keeper drops it, and a message that replaces one sent to this recipient adds `; replaces N` (#243). An explicit number with no match prints `message N: none for @NAME`. An empty range or recent-message view prints `no messages for @NAME`.
 
 ## Dependencies
 
