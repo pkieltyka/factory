@@ -329,8 +329,8 @@ def judge_live(check, folder):
             reasons.append(f"{harness}: {reason}")
         refs.append(f"{path.name}: case {check['case']} {check['subcase']} {harness}")
     status = fold(statuses)
-    return verdict(check, status, "; ".join(reasons) or None if status != "pass" else None, refs=refs,
-                   evidence=pathlib.Path(folder) / "live")
+    reason = None if status == "pass" else "; ".join(reasons) or f"{status} with no saved reason"
+    return verdict(check, status, reason, refs=refs, evidence=pathlib.Path(folder) / "live")
 
 
 def judge_e2e(check, folder, expected_sha=None):
