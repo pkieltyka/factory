@@ -34,11 +34,13 @@ from urllib.parse import unquote, urlsplit
 from unittest.mock import call, patch
 
 if __package__:
-    from . import e2e, fake_hc, live
+    from . import e2e, fake_hc, live, qa, replay
 else:
     import e2e
     import fake_hc
     import live
+    import qa
+    import replay
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "skill/scripts/factory.py"
 spec = importlib.util.spec_from_file_location("factory", SCRIPT)
@@ -12691,6 +12693,589 @@ class E2EInterruptSamplingTests(unittest.TestCase):
             with self.subTest(started=started):
                 messages = (replace(sample.messages[0], started=started), *sample.messages[1:])
                 self.assertEqual(e2e.interrupt_row(replace(sample, messages=messages), first)["status"], "fail")
+
+
+def _qa_check(**fields):
+    return {"id": "QA-900", "rule": "a rule", "source": "#1", **fields}
+
+
+def _saved(root, *, facts, records, inputs=None, events=(), snapshots=None, stopped=None):
+    """A small saved replay evidence folder: what qa.py judge reads, written as a run writes it."""
+    root.mkdir(parents=True, exist_ok=True)
+    cutoff = root / "snap-120000-cutoff"
+    cutoff.mkdir()
+    (cutoff / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    for label, (snap_records, terminals, work) in (snapshots or {}).items():
+        folder = root / f"snap-110000-{label}"
+        folder.mkdir()
+        (folder / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in snap_records))
+        (folder / "terminals.json").write_text(json.dumps(terminals))
+        (folder / "work.json").write_text(json.dumps(work))
+    manifest = {"facts": facts, "cutoff": {"folder": cutoff.name}}
+    if stopped:
+        manifest["stopped"] = stopped
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    if inputs is not None:
+        (root / "inputs.json").write_text(json.dumps(inputs))
+    (root / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    return root
+
+
+def _msg(ident, sender, to, text, **extra):
+    return [{"t": "msg", "id": ident, "at": "2026-12-03T12:00:00Z", "from": sender, "to": list(to), "kind": "say",
+             "text": text, **extra}, {"t": "ok", "id": ident}]
+
+
+def _out(ident, to, outcome, **extra):
+    return {"t": "out", "id": ident, "to": to, "o": outcome, **extra}
+
+
+def _typed(records, recipient, ids, *, line=7, leads=None):
+    """inputs.json's record of one input holding these messages whole, as Factory types them."""
+    msgs = {r["id"]: r for r in records if r["t"] == "msg"}
+    text = "\n".join(factory.pane_message(msgs[i], recipient, (leads or {}).get(i, ())) for i in ids)
+    return {"transcript": 0, "harness": "codex", "line": line, "length": len(text.encode()),
+            "sha256": hashlib.sha256(text.encode()).hexdigest(),
+            **replay.match_envelopes(text, list(msgs.values()), factory.message_header)}
+
+
+class QaGateTests(unittest.TestCase):
+    """The QA gate (specs/projects/factory/phase_plans/qa_gate.md): checklist, runner, verdicts and evidence."""
+
+    def test_the_checklist_is_well_formed(self):
+        checks = qa.load()
+        found = qa.problems(checks, tests=qa.unit_tests(), cases=qa.known_cases(), assertions=qa.known_assertions(),
+                            live=live)
+        self.assertEqual(found, [])
+        self.assertGreaterEqual(len(checks), 30)
+        for check in checks:
+            if check["by"] == "live":     # PROOF_NEEDED only names fields: it never counts as a validator
+                self.assertIsNotNone(qa.live_validator(check, live), check["id"])
+
+    def test_problems_name_every_malformed_row(self):
+        tests, cases = {"A.test_one"}, {16: {"deferred-update"}, 2: {"idle-report"}}
+        assertions = {"updates": {"notes_ride_in_full"}}
+        rows = [_qa_check(id="QA-1", by="unit", test="A.test_one"),
+                _qa_check(id="QA-002", by="unit", test="A.test_missing"),
+                _qa_check(id="QA-002", by="unit", test="A.test_one"),
+                _qa_check(id="QA-003", by="live", case=16, subcase="nope", role="operator", harnesses=["claude"]),
+                _qa_check(id="QA-004", by="live", case=2, subcase="idle-report", role="member", harnesses=["codex"]),
+                _qa_check(id="QA-005", by="replay", scenario="updates", **{"assert": "missing"}),
+                _qa_check(id="QA-006", by="unexercised", why=" "),
+                _qa_check(id="QA-007", by="e2e", tracker="github", operator="claude"),
+                _qa_check(id="QA-008", by="maybe"), _qa_check(id="QA-009", by="unit", test="A.test_one",
+                                                              observed="yes")]
+        found = "\n".join(qa.problems(rows, tests=tests, cases=cases, assertions=assertions, live=live))
+        for fragment in ("QA-1): id must look like", "no test A.test_missing", "id is used twice",
+                         "no subcase nope", "no saved-proof validator for 2 idle-report", "no assertion missing",
+                         "needs a reason", "only the file tracker", "by must be one of", "observed must be"):
+            self.assertIn(fragment, found)
+
+    def _run(self, root, verdicts):
+        """qa.py run --fake on the unit rows, with the unit results given, into root."""
+        checks = [_qa_check(id="QA-001", by="unit", test="A.test_one"),
+                  _qa_check(id="QA-002", by="live", case=16, subcase="deferred-update", role="operator",
+                            harnesses=["claude"])]
+        args = argparse.Namespace(candidate=str(qa.ROOT), real=False, only=None, sha=None,
+                                  evidence=str(root / f"evidence-{len(list(root.glob('evidence-*')))}"),
+                                  results=str(root / "results"))
+        with (patch.object(qa, "run_unit_tests", return_value={"A.test_one": verdicts}),
+              patch.object(qa, "private_folder", side_effect=lambda p: pathlib.Path(p).mkdir(parents=True) or
+                           pathlib.Path(p)), contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(qa.run(args, checks), 0)
+        return sorted((root / "results").glob("*.json"))
+
+    def test_a_second_attempt_never_overwrites_the_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            first = self._run(root, {"status": "fail", "detail": "boom"})
+            both = self._run(root, {"status": "pass"})
+            self.assertEqual(len(first), 1)
+            self.assertEqual(len(both), 2)
+            self.assertIn(first[0], both)
+            sha = json.loads(first[0].read_text())["candidate"]
+            path, newest = qa.newest_complete(sha, "fake", root / "results")
+            self.assertEqual(newest["rows"][0]["verdict"], "pass")
+            self.assertEqual(json.loads(first[0].read_text())["rows"][0]["verdict"], "fail")
+            incomplete = dict(newest, complete=False, run_id=newest["run_id"] + "z")
+            qa.write_result(root / "results" / f"{sha}-fake-{incomplete['run_id']}.json", incomplete)
+            self.assertEqual(qa.newest_complete(sha, "fake", root / "results")[0], path)
+            self.assertEqual(len(qa.attempts(sha, "fake", root / "results")), 3)
+
+    def test_result_names_candidate_checks_and_runner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path, = self._run(pathlib.Path(directory), {"status": "pass"})
+            data = json.loads(path.read_text())
+        self.assertRegex(data["candidate"], r"^[0-9a-f]{40}$")
+        self.assertTrue(path.name.startswith(f"{data['candidate']}-fake-{data['run_id']}"))
+        self.assertTrue(data["complete"] and data["started"] and data["finished"] and data["factory_version"])
+        for name in ("qa.toml", "qa.py", "replay.py", "live.py", "e2e.py"):
+            self.assertRegex(data["hashes"][name], r"^[0-9a-f]{64}$")
+        self.assertEqual([r["verdict"] for r in data["rows"]], ["pass", "not_run"])
+        self.assertEqual(data["rows"][1]["reason"], "real mode only")
+
+    def test_not_run_is_never_pass(self):
+        check = _qa_check(id="QA-001", by="unit", test="A.t")
+        self.assertEqual(qa.judge_unit(check, {"A.t": {"status": "skipped", "detail": "real hc only"}})["verdict"],
+                         "not_run")
+        self.assertEqual(qa.judge_unit(check, {})["verdict"], "not_run")
+        with self.assertRaises(ValueError):
+            qa.verdict(check, "not_run")              # a reason is required
+        self.assertEqual(qa.fold(["pass", "not_run"]), "not_run")
+        self.assertEqual(qa.fold([]), "not_run")
+        old = {"mode": "real", "rows": [{"id": "QA-001", "verdict": "pass", "observed": False}]}
+        new = {"mode": "real", "rows": [{"id": "QA-001", "verdict": "not_run", "observed": False}]}
+        self.assertEqual(qa.compare(old, new, out=lambda line: None), 1)
+
+    def test_live_row_folds_harnesses(self):
+        self.assertEqual(qa.fold(["pass", "fail", "not_run"]), "fail")
+        self.assertEqual(qa.fold(["pass", "pass"]), "pass")
+        check = _qa_check(id="QA-001", by="live", case=11, subcase="drop-one", role="member",
+                          harnesses=["codex", "claude"])
+        proof = {"held_as": "busy", "ids": [4, 5, 6], "queued_before_drop": True, "drop_exit": 0,
+                 "drop_output": "message 5 for @lead-dev: dropped", "acted": ["a", "c"],
+                 "outcomes": [["delivered", None], ["dropped", "dropped by @operator"], ["delivered", None]]}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            (folder / "live").mkdir()
+            for harness, status in (("codex", "pass"), ("claude", "pass")):
+                (folder / "live" / f"member-{harness}.json").write_text(json.dumps({"rows": [
+                    {"case": 11, "subcase": "drop-one", "role": "member", "harness": harness, "status": status,
+                     "proof": proof}]}))
+            self.assertEqual(qa.judge_live(check, folder)["verdict"], "pass")
+            (folder / "live" / "member-claude.json").unlink()
+            row = qa.judge_live(check, folder)
+            self.assertEqual((row["verdict"], row["reason"]), ("not_run", "claude: no saved row"))
+
+    def test_compare_prints_only_changes(self):
+        old = {"mode": "real", "rows": [{"id": "QA-001", "verdict": "pass", "observed": False},
+                                        {"id": "QA-002", "verdict": "fail", "observed": False},
+                                        {"id": "QA-003", "verdict": "pass", "observed": True}]}
+        new = {"mode": "real", "rows": [{"id": "QA-001", "verdict": "pass", "observed": False},
+                                        {"id": "QA-002", "verdict": "pass", "observed": False},
+                                        {"id": "QA-003", "verdict": "fail", "observed": True},
+                                        {"id": "QA-004", "verdict": "not_run", "observed": False}]}
+        lines = []
+        self.assertEqual(qa.compare(old, new, out=lines.append), 0)
+        self.assertEqual(lines, ["QA-002: fail -> pass", "QA-004: absent -> not_run", "QA-003 (observed): pass -> fail"])
+        lines.clear()
+        self.assertEqual(qa.compare(old, old, out=lines.append), 0)
+        self.assertEqual(lines, ["no verdict changed"])
+        with self.assertRaises(SystemExit):
+            qa.compare(old, {**new, "mode": "fake"}, out=lines.append)
+
+    def test_compare_fails_when_a_gate_row_leaves_pass(self):
+        old = {"mode": "real", "rows": [{"id": "QA-001", "verdict": "pass", "observed": False}]}
+        for after in ("fail", "not_run"):
+            new = {"mode": "real", "rows": [{"id": "QA-001", "verdict": after, "observed": False}]}
+            self.assertEqual(qa.compare(old, new, out=lambda line: None), 1)
+        self.assertEqual(qa.compare(old, {"mode": "real", "rows": []}, out=lambda line: None), 1)
+
+    def test_observed_row_never_fails_the_gate(self):
+        old = {"mode": "real", "rows": [{"id": "QA-001", "verdict": "pass", "observed": True}]}
+        new = {"mode": "real", "rows": [{"id": "QA-001", "verdict": "fail", "observed": True}]}
+        self.assertEqual(qa.compare(old, new, out=lambda line: None), 0)
+        row = qa.verdict(_qa_check(id="QA-001", by="replay", observed=True), "fail", "did not find it")
+        self.assertTrue(row["observed"])
+
+    def test_real_run_refuses_a_dirty_or_moved_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory)
+            for args in (("init", "-q", "-b", "main"), ("config", "user.name", "qa"),
+                         ("config", "user.email", "qa@example.invalid"), ("commit", "-q", "--allow-empty", "-m", "a")):
+                subprocess.run(["git", "-C", str(repo), *args], check=True)
+            head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+            self.assertIn("the candidate must be a detached checkout", qa.candidate_problems(repo))
+            subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--detach"], check=True)
+            self.assertEqual(qa.candidate_problems(repo, head[:7]), [])
+            self.assertIn("not 0000000", " ".join(qa.candidate_problems(repo, "0000000")))
+            (repo / "stray.txt").write_text("x")
+            self.assertIn("the candidate has changes or untracked files", qa.candidate_problems(repo))
+            args = argparse.Namespace(candidate=str(repo), real=True, only=None, sha=head, evidence=None,
+                                      results=str(repo / "results"))
+            with self.assertRaisesRegex(SystemExit, "refused: the candidate has changes"):
+                qa.run(args, [_qa_check(id="QA-001", by="unit", test="A.t")])
+            self.assertFalse((repo / "results").exists())
+
+    # ------------------------------------------------------------ saved proof
+
+    PROOF = {"peer": "codex", "updates": [3, 4], "wake": 5, "keeper_restart": ["t2", "t9"], "before_turn": 2,
+             "pre_wake_turn": 2, "after_turn": 3, "absent": True, "queued": {"3": ["queued", "busy"],
+                                                                             "4": ["queued", "busy"]},
+             "inbox_proved": True, "input_seen": {"source": "submitted input", "count": 1}, "full_envelopes": True,
+             "deliveries": [{"o": "delivered", "term": "t1", "turn": 2, "started": True}] * 3, "actions": ["a", "b"]}
+
+    def _live(self, folder, proof, status="pass", subcase="deferred-update", harness="claude"):
+        (folder / "live").mkdir(exist_ok=True)
+        row = {"case": 16, "subcase": subcase, "role": "operator", "harness": harness, "status": status,
+               "proof": proof}
+        if status != "pass":
+            row["reason"] = "saved reason"
+        (folder / "live" / f"operator-{harness}.json").write_text(json.dumps({"rows": [row]}))
+
+    def test_row_without_saved_proof_rejudges_as_not_run(self):
+        check = _qa_check(id="QA-001", by="live", case=16, subcase="deferred-update", role="operator",
+                          harnesses=["claude"])
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            self._live(folder, self.PROOF)
+            self.assertEqual(qa.judge_live(check, folder)["verdict"], "pass")
+            for label, proof in (("missing", {}), ("incomplete", {k: v for k, v in self.PROOF.items()
+                                                                     if k != "full_envelopes"}),
+                                 ("contradictory", {**self.PROOF, "full_envelopes": False}),
+                                 ("two terminals", {**self.PROOF, "deliveries": [
+                                     *self.PROOF["deliveries"][:2], {**self.PROOF["deliveries"][2], "term": "t7"}]})):
+                with self.subTest(label):
+                    self._live(folder, proof)
+                    self.assertEqual(qa.judge_live(check, folder)["verdict"], "not_run")
+            self._live(folder, {**self.PROOF, "full_envelopes": False}, status="fail")
+            self.assertEqual(qa.judge_live(check, folder)["verdict"], "fail")
+            overflow = _qa_check(id="QA-002", by="live", case=16, subcase="deferred-overflow", role="operator",
+                                 harnesses=["codex"])
+            good = {"update": 6, "waking_id": 7, "quiet_note": 8, "quiet_counted": True, "before": {"o": "queued"},
+                    "after": {"o": "delivered"}, "waking_receipt": {"o": "delivered", "missed": [6]},
+                    "separate_inputs": True}
+            for proof, expected in ((good, "pass"), ({**good, "separate_inputs": False}, "not_run"),
+                                    ({**good, "waking_receipt": {"o": "delivered", "missed": [9]}}, "not_run")):
+                self._live(folder, proof, subcase="deferred-overflow", harness="codex")
+                self.assertEqual(qa.judge_live(overflow, folder)["verdict"], expected)
+            fact = _qa_check(id="QA-003", by="live", case=15, subcase="linked-replies", fact="waiver-survives-restart",
+                             role="operator", harnesses=["claude"])
+            proof = {"waive_exit": 0, "keeper_restart": ["t2", "t5"], "closed_after_restart": True}
+            (folder / "live" / "operator-claude.json").write_text(json.dumps({"rows": [
+                {"case": 15, "subcase": "linked-replies", "role": "operator", "harness": "claude", "status": "fail",
+                 "reason": "another fact failed", "proof": proof}]}))
+            self.assertEqual(qa.judge_live(fact, folder)["verdict"], "pass")
+            replay_row = _qa_check(id="QA-004", by="replay", scenario="updates", **{"assert": "notes_ride_in_full"})
+            self.assertEqual(qa.judge_replay(replay_row, folder)["verdict"], "not_run")
+        e2e_check = _qa_check(id="QA-005", by="e2e", tracker="file", operator="claude")
+        sample = E2EJudgeTests().normal()
+        rows = e2e.judge(sample)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory)
+            (folder / "e2e").mkdir()
+            (folder / "e2e" / "result.json").write_text(json.dumps({"rows": rows}))
+            snapshot = json.dumps(e2e.evidence_snapshot(sample), allow_nan=False)
+            (folder / "e2e" / "evidence.json").write_text(snapshot)
+            digest = hashlib.sha256(snapshot.encode()).hexdigest()
+            self.assertEqual(qa.judge_e2e(e2e_check, folder, digest)["verdict"], "pass")
+            self.assertEqual(qa.judge_e2e(e2e_check, folder, "0" * 64)["verdict"], "not_run")
+            removed = json.loads(snapshot)
+            del removed["loaded"]
+            (folder / "e2e" / "evidence.json").write_text(json.dumps(removed))
+            self.assertEqual(qa.judge_e2e(e2e_check, folder)["verdict"], "not_run")
+            (folder / "e2e" / "evidence.json").write_text(snapshot)
+            (folder / "e2e" / "result.json").write_text(json.dumps({"rows": rows[1:]}))
+            self.assertIn("differ", qa.judge_e2e(e2e_check, folder)["reason"])
+            (folder / "e2e" / "evidence.json").unlink()
+            self.assertEqual(qa.judge_e2e(e2e_check, folder)["verdict"], "not_run")
+            self.assertEqual(qa.judge_folder(folder, [e2e_check], "real")[0]["reason"],
+                             "the run recorded no e2e evidence snapshot")
+
+    # ------------------------------------------------------------ typed input
+
+    def test_header_with_a_missing_or_altered_body_fails(self):
+        records = [*_msg(3, "pm", ["operator"], "note one", no_wake=True),
+                   *_msg(4, "pm", ["operator"], "note two", no_wake=True),
+                   *_msg(5, "lead-dev", ["operator"], "the report"),
+                   _out(3, "operator", "delivered", term="t1", turn=2, started=True),
+                   _out(4, "operator", "delivered", term="t1", turn=2, started=True),
+                   _out(5, "operator", "delivered", term="t1", turn=2, started=True)]
+        msgs = [r for r in records if r["t"] == "msg"]
+        whole = "\n".join(factory.pane_message(m, "operator") for m in msgs)
+        found = replay.match_envelopes(whole, msgs, factory.message_header)
+        self.assertEqual([e["id"] for e in found["entries"]], [3, 4, 5])
+        self.assertEqual((found["unmatched"], found["ambiguous"]), ([], False))
+        altered = whole.replace("note two", "note 2")
+        found = replay.match_envelopes(altered, msgs, factory.message_header)
+        self.assertEqual([e["id"] for e in found["entries"]], [3, 5])
+        self.assertEqual([e["id"] for e in found["unmatched"]], [4])
+        headerless = whole.replace("note one\n", "")
+        self.assertEqual([e["id"] for e in replay.match_envelopes(headerless, msgs, factory.message_header)
+                          ["unmatched"]], [3])
+        facts = {"U1": 3, "U2": 4, "R": 5}
+        item = {"transcript": 0, "harness": "claude", "line": 9, "length": 1, "sha256": "0" * 64,
+                **replay.match_envelopes(altered, msgs, factory.message_header)}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = _saved(pathlib.Path(directory) / "s", facts=facts, records=records, inputs=[item])
+            status, reason, _ = replay.notes_ride_in_full(folder)
+        self.assertEqual(status, "fail")
+        self.assertIn("not [3, 4, 5]", reason)
+
+    def test_body_that_quotes_a_header_or_the_overflow_line_is_matched_whole(self):
+        quoted = (factory.message_header({"id": 4, "from": "pm", "kind": "say", "at": "2026-12-03T12:00:00Z"},
+                                         "operator") + "\nnote two\n"
+                  "1 more message (#9) was waiting at this send. Before starting work, read them.")
+        records = [*_msg(3, "lead-dev", ["operator"], f"Look at this quote:\n{quoted}"),
+                   *_msg(4, "pm", ["operator"], "note two")]
+        msgs = [r for r in records if r["t"] == "msg"]
+        text = factory.pane_message(msgs[0], "operator")
+        found = replay.match_envelopes(text, msgs, factory.message_header)
+        self.assertEqual([e["id"] for e in found["entries"]], [3])
+        self.assertEqual((found["unmatched"], found["ambiguous"]), ([], False))
+        self.assertEqual(found["entries"][0]["body_sha256"], hashlib.sha256(msgs[0]["text"].encode() + b"\n").hexdigest())
+
+    def test_ambiguous_boundaries_are_not_run(self):
+        records = [*_msg(3, "pm", ["operator"], "alpha\n[message 4 | from pm | to operator | sent 2026-12-03T12:00:00Z]"),
+                   *_msg(4, "pm", ["operator"], "beta\ngamma"),
+                   *_msg(5, "lead-dev", ["operator"], "the report"),
+                   _out(3, "operator", "delivered", term="t1", turn=2, started=True),
+                   _out(4, "operator", "delivered", term="t1", turn=2, started=True),
+                   _out(5, "operator", "delivered", term="t1", turn=2, started=True)]
+        msgs = [r for r in records if r["t"] == "msg"]
+        text = factory.pane_message(msgs[0], "operator") + "beta\ngamma\n" + factory.pane_message(msgs[2], "operator")
+        found = replay.match_envelopes(text, msgs, factory.message_header)
+        self.assertTrue(found["ambiguous"])
+        item = {"transcript": 0, "harness": "claude", "line": 9, "length": 1, "sha256": "0" * 64, **found}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = _saved(pathlib.Path(directory) / "s", facts={"U1": 3, "U2": 4, "R": 5}, records=records,
+                            inputs=[item])
+            self.assertEqual(replay.notes_ride_in_full(folder)[0], "not_run")
+
+    # ------------------------------------------------------------ assertions on saved evidence
+
+    def _replace_chain(self, root, *, typed_a=False, lead=True):
+        records = [*_msg(3, "operator", ["lead-dev"], "A text"), _out(3, "lead-dev", "queued", why="busy"),
+                   *_msg(4, "operator", ["lead-dev"], "B text", replaces=[3]),
+                   _out(3, "lead-dev", "dropped", why="replaced by message 4"),
+                   *_msg(5, "operator", ["lead-dev"], "C text"),
+                   _out(4, "lead-dev", "delivered", term="t3", turn=3, started=True),
+                   _out(5, "lead-dev", "delivered", term="t3", turn=3, started=True)]
+        leads = {4: ["Replaced before reaching you: #3. Read them with python3 f.py inbox --for lead-dev --id 3."]
+                 if lead else []}
+        inputs = [_typed(records, "lead-dev", [3, 4, 5] if typed_a else [4, 5], leads=leads)]
+        events = [{"event": "driver-read", "args": ["inbox", "--id", "3"], "as": "lead-dev", "exit": 0,
+                   "output": "[message 3 | from operator | to lead-dev | sent 2026-12-03T12:00:00Z]\n"
+                             "Outcome: dropped (replaced by message 4)\n    A text\n"}]
+        return _saved(root, facts={"A": 3, "B": 4, "C": 5}, records=records, inputs=inputs, events=events)
+
+    def _updates(self, root, *, ride=True, turn_rose=False):
+        records = [*_msg(3, "pm", ["operator"], "note one", no_wake=True),
+                   *_msg(4, "pm", ["operator"], "note two", no_wake=True)]
+        waiting = list(records)
+        records += [*_msg(5, "lead-dev", ["operator"], "the report")]
+        for ident in (3, 4, 5):
+            records.append(_out(ident, "operator", "delivered", term="t1", turn=4 if ride or ident == 5 else 5,
+                                started=True))
+        inputs = [_typed(records, "operator", [3, 4, 5] if ride else [5])]
+        snapshots = {"notes-stored": (waiting, [], {})}
+        facts = {"U1": 3, "U2": 4, "R": 5, "operator_turn_before_notes": 3,
+                 "operator_turn_with_notes_waiting": 4 if turn_rose else 3}
+        return _saved(root, facts=facts, records=records, inputs=inputs, snapshots=snapshots)
+
+    def _stale(self, root, *, r1_typed=False, twice=False):
+        records = [*_msg(3, "operator", ["reviewer"], "review commit aaaaaaa"),
+                   _out(3, "reviewer", "queued", why="busy"),
+                   *_msg(4, "pm", ["reviewer"], "check docs/notes.md"), *_msg(5, "lead-dev", ["reviewer"], "word_count"),
+                   *_msg(6, "operator", ["reviewer"], "review commit bbbbbbb instead", replaces=[3])]
+        if r1_typed:
+            records.append(_out(3, "reviewer", "delivered", term="t4", turn=2, started=True))
+        else:
+            records.append(_out(3, "reviewer", "dropped", why="replaced by message 6"))
+        records += [_out(i, "reviewer", "delivered", term="t4", turn=3, started=True) for i in (4, 5, 6)]
+        if twice:
+            records.append(_out(5, "reviewer", "delivered", term="t9", turn=1, started=True))
+        inputs = [_typed(records, "reviewer", [4, 5, 6])]
+        events = [{"event": "driver-killed-keeper", "address": "t2"}]
+        root = _saved(root, facts={"R1": 3, "N1": 4, "N2": 5, "NEW": 6}, records=records, inputs=inputs,
+                      events=events)
+        (root / "snap-120000-cutoff" / "terminals.json").write_text(json.dumps(
+            [{"address": "t2", "kind": "keeper", "stage": "finished"}, {"address": "t9", "kind": "keeper",
+                                                                        "stage": "live"}]))
+        return root
+
+    def _stop(self, root, *, resumed_run=False, w2_twice=False):
+        held = [_out(4, "lead-dev", "queued", why="held"), _out(5, "lead-dev", "queued", why="held")]
+        base = [*_msg(4, "pm", ["lead-dev"], "number of samples"), *_msg(5, "reviewer", ["lead-dev"], "docstring"),
+                *_msg(6, "lead-dev", ["operator"], "stopped T"), *held]
+        records = [*base, _out(4, "lead-dev", "dropped", why="dropped by @operator"),
+                   _out(5, "lead-dev", "delivered", term="t6", turn=1, started=True)]
+        if w2_twice:
+            records.append(_out(5, "lead-dev", "delivered", term="t6", turn=2, started=True))
+        work = lambda runs: {"progress": {"w/progress.txt": {"runs": [f"run {n}" for n in range(1, runs + 1)]}}}
+        snapshots = {"after-prompt-1": (base, [], work(1)), "after-prompt-2": (base, [], work(2 if resumed_run else 1))}
+        events = [{"event": "team.json", "content": {"held": {"lead-dev": {"since": 1}}}}]
+        return _saved(root, facts={"W1": 4, "W2": 5, "report": 6, "lead_dev_terminal_before": "t3"},
+                      records=records, snapshots=snapshots, events=events)
+
+    def _question(self, root, *, named=True):
+        records = [*_msg(3, "operator", ["pm"], "which command?", needs_reply=True),
+                   *_msg(4, "operator", ["lead-dev"], "which command?", needs_reply=True),
+                   *_msg(5, "lead-dev", ["operator"], "git status", reply_to=[4]),
+                   _out(3, "pm", "delivered", term="t5", turn=1, started=True)]
+        text = "team quiet for 30s: ...\n" + ("pm has not sent a linked reply to #3 (from operator).\n" if named else "")
+        records += [{"t": "msg", "id": 6, "at": "x", "from": "factory", "to": ["operator"], "kind": "note",
+                     "text": text, "meta": {"what": "quiet"}}, {"t": "ok", "id": 6}]
+        return _saved(root, facts={"Q_pm": 3, "Q_lead": 4, "quiet_note": 6}, records=records)
+
+    def test_each_assertion_passes_and_fails_on_saved_evidence(self):
+        cases = [
+            (replay.replaced_before_reaching_you, self._replace_chain, {}, {"typed_a": True}),
+            (replay.replaced_before_reaching_you, self._replace_chain, {}, {"lead": False}),
+            (replay.inbox_id_prints_replaced, self._replace_chain, {}, None),
+            (replay.notes_ride_in_full, self._updates, {}, {"ride": False}),
+            (replay.notes_wait_without_a_turn, self._updates, {}, {"turn_rose": True}),
+            (replay.pm_sent_updates, self._updates, {}, None),
+            (replay.stale_request_never_typed, self._stale, {}, {"r1_typed": True}),
+            (replay.keeper_restart_repeats_nothing, self._stale, {}, {"twice": True}),
+            (replay.operator_replaced_the_request, self._stale, {}, None),
+            (replay.held_through_cancel_and_resume, self._stop, {}, {"resumed_run": True}),
+            (replay.w1_dropped_w2_once, self._stop, {}, {"w2_twice": True}),
+            (replay.operator_cancelled, self._stop, {}, None),
+            (replay.quiet_note_names_missing_reply, self._question, {}, {"named": False}),
+            (replay.operator_requested_replies, self._question, {}, None),
+        ]
+        covered = {fn.__name__ for fn, *_ in cases}
+        self.assertEqual(covered, {name for s in replay.SCENARIOS.values() for name in s.assertions})
+        for fn, build, good, bad in cases:
+            with self.subTest(fn.__name__), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                status, reason, refs = fn(build(root / "good", **good))
+                self.assertEqual((status, reason), ("pass", None))
+                self.assertTrue(refs)
+                if bad is not None:
+                    self.assertEqual(fn(build(root / "bad", **bad))[0], "fail", bad)
+
+    def test_unmet_gate_is_not_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = _saved(pathlib.Path(directory) / "s", facts={"A": 3}, records=[*_msg(3, "operator",
+                                                                                        ["lead-dev"], "A")],
+                            stopped={"scenario": "B", "op": "runner_issued", "unmet": ["working: found idle"]})
+            for scenario in replay.SCENARIOS.values():
+                for name, fn in scenario.assertions.items():
+                    with self.subTest(name):
+                        status, reason, _ = fn(folder)
+                        self.assertNotEqual(status, "pass")
+            status, reason, _ = replay.replaced_before_reaching_you(folder)
+            self.assertEqual(status, "not_run")
+            self.assertIn("never recorded B, C", reason)
+            self.assertIn("working: found idle", reason)
+            (folder / "manifest.json").unlink()
+            self.assertEqual(replay.notes_ride_in_full(folder)[0], "not_run")
+
+    def test_judge_gives_the_same_verdicts_with_scratch_and_transcripts_gone(self):
+        checks = [_qa_check(id="QA-001", by="replay", scenario="replace-chain", **{"assert": a})
+                  for a in ("replaced_before_reaching_you", "inbox_id_prints_replaced")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            evidence = root / "evidence"
+            self._replace_chain(evidence / "replay" / "replace-chain")
+            transcript = root / "transcript.jsonl"
+            transcript.write_text("{}\n")
+            first = qa.judge_folder(evidence, checks, "real")
+            transcript.unlink()
+            moved = shutil.move(str(evidence), str(root / "moved"))
+            again = qa.judge_folder(moved, checks, "real")
+        self.assertEqual([r["verdict"] for r in first], ["pass", "pass"])
+        self.assertEqual([(r["verdict"], r.get("refs")) for r in first], [(r["verdict"], r.get("refs")) for r in again])
+
+    def test_no_transcript_is_copied(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            records = [*_msg(3, "operator", ["lead-dev"], "secret-free body")]
+            team_dir, out = root / "team", root / "out"
+            team_dir.mkdir()
+            (team_dir / "work").mkdir()
+            out.mkdir()
+            transcript = root / "rollout.jsonl"
+            text = factory.pane_message(records[0], "lead-dev")
+            secret = "sk-not-a-real-token-but-a-marker"
+            transcript.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+                                  + json.dumps({"type": "note", "token": secret}) + "\n")
+            driver = replay.Replay.__new__(replay.Replay)
+            driver.out, driver.archived, driver.facts, driver.manifest = out, False, {}, {}
+            driver.lock, driver.report = threading.Lock(), types.SimpleNamespace(data={})
+            driver.team = types.SimpleNamespace(real=True, dir=team_dir, work=team_dir / "work", script=factory.SCRIPT,
+                                                qa=types.SimpleNamespace(installed_seen=lambda roots, h: []),
+                                                harness_of=None)
+            driver.live = types.SimpleNamespace(
+                qa_transcripts=lambda roots, labelled: [("claude", transcript)], _user_text=live._user_text,
+                tool_calls=lambda data: [], factory_module=lambda script: factory, split_seen=lambda seen: ([], []))
+            log = "".join(json.dumps(r) + "\n" for r in records).encode()
+            with (patch.object(replay.Replay, "snapshot", return_value={"folder": "snap-cutoff", "log_offset": 1,
+                                                                        "log_sha256": "x"}),
+                  patch.object(replay.Replay, "log_bytes", return_value=log),
+                  patch.object(replay, "git", return_value="")):
+                driver.archive()
+            stored = b"".join(p.read_bytes() for p in out.rglob("*") if p.is_file())
+            manifest = json.loads((out / "manifest.json").read_text())
+            inputs = json.loads((out / "inputs.json").read_text())
+        self.assertNotIn(secret.encode(), stored)
+        self.assertNotIn(b"secret-free body", stored)
+        self.assertEqual(manifest["transcripts"][0]["sha256"], hashlib.sha256(transcript_bytes := (
+            json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n"
+            + json.dumps({"type": "note", "token": secret}) + "\n").encode()).hexdigest())
+        self.assertEqual(manifest["transcripts"][0]["bytes"], len(transcript_bytes))
+        self.assertEqual([(e["id"], e["recipient"]) for e in inputs[0]["entries"]], [(3, "lead-dev")])
+        self.assertEqual(inputs[0]["line"], 1)
+
+
+class E2EEvidenceSnapshotTests(unittest.TestCase):
+    """--evidence-json (QA gate): the run's Evidence, private, round-trips through e2e.judge."""
+
+    def test_a_passing_and_a_failing_run_round_trip_through_judge(self):
+        sample = E2EJudgeTests().normal()
+        failing = replace(sample, ci_count=0, tickets=(replace(sample.tickets[0], closed=None), *sample.tickets[1:]))
+        for evidence in (sample, failing):
+            text = json.dumps(e2e.evidence_snapshot(evidence), allow_nan=False)
+            rebuilt = e2e.evidence_from(json.loads(text))
+            self.assertEqual(e2e.judge(rebuilt), e2e.judge(evidence))
+        self.assertTrue(all(r["status"] == "pass" for r in e2e.judge(sample)))
+        self.assertIn("fail", {r["status"] for r in e2e.judge(failing)})
+        self.assertEqual(e2e.evidence_from(json.loads(json.dumps(e2e.evidence_snapshot(sample)))).ready_seconds,
+                         float("inf"))
+
+    def test_evidence_from_refuses_a_missing_or_unknown_field(self):
+        data = e2e.evidence_snapshot(E2EJudgeTests().normal())
+        for label, broken in (("missing", {k: v for k, v in data.items() if k != "loaded"}),
+                              ("unknown", {**data, "extra": 1}),
+                              ("ticket", {**data, "tickets": [{**data["tickets"][0], "x": 1}, *data["tickets"][1:]]}),
+                              ("message", {**data, "messages": [{k: v for k, v in data["messages"][0].items()
+                                                                 if k != "turn"}]})):
+            with self.subTest(label), self.assertRaises(ValueError):
+                e2e.evidence_from(json.loads(json.dumps(broken)))
+
+    def test_the_snapshot_is_private_and_a_failed_write_leaves_none(self):
+        sample = E2EJudgeTests().normal()
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "evidence.json"
+            e2e.write_evidence_json(path, sample)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(e2e.judge(e2e.evidence_from(json.loads(path.read_text()))), e2e.judge(sample))
+            path.unlink()
+            with patch.object(e2e.json, "dump", side_effect=OSError("disk full")):
+                e2e.write_evidence_json(path, sample)
+            self.assertFalse(path.exists())
+
+    def test_evidence_json_is_for_the_file_tracker_only(self):
+        parser = argparse.ArgumentParser()
+        e2e.add_arguments(parser)
+        args = parser.parse_args(["--tracker", "github", "--evidence-json", "/x/evidence.json"])
+        fake_live = types.SimpleNamespace(Qualification=lambda *a, **k: types.SimpleNamespace(data={}),
+                                          _versions=lambda: {}, QUALIFY_HARNESSES=("claude", "codex"))
+        with patch.object(e2e.shutil, "which", return_value="/bin/true"):
+            result = e2e.run_real(args, fake_live)
+        self.assertEqual((result["status"], result["detail"]),
+                         ("not_run", "--evidence-json works with the file tracker only"))
+        self.assertIsNone(parser.parse_args(["--tracker", "file"]).evidence_json)
+
+    def test_the_file_fixture_pins_the_branch_local_evidence_samples(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = pathlib.Path(directory)
+            with contextlib.redirect_stdout(io.StringIO()):
+                fixture = e2e.make_local(run, factory.SKILL)
+            e2e.write_formation(fixture.root, "true", [("operator", "codex", "m"), ("members.lead-dev", "codex", "m"),
+                                                       ("members.reviewer", "claude", "m")],
+                                worktree=e2e.DEVELOPER_BRANCH)
+            self.assertIn(f'worktree = "{e2e.DEVELOPER_BRANCH}"', (fixture.root / "factory.toml").read_text())
+            cfg = factory.Config(fixture.root)
+            plan = factory.plan(cfg, "lead-dev", None)
+        self.assertEqual(pathlib.Path(plan["dir"]).resolve(), fixture.developer.resolve())
+        self.assertEqual(plan.get("branch"), e2e.DEVELOPER_BRANCH)
+        source = inspect.getsource(e2e.LocalEvidence.collect)
+        self.assertIn('f"refs/heads/{DEVELOPER_BRANCH}"', source)
+        self.assertIn("worktree=None if github else DEVELOPER_BRANCH", inspect.getsource(e2e.run_real))
 
 
 class E2EGitHubEvidenceTests(unittest.TestCase):
