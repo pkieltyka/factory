@@ -103,7 +103,8 @@ Each area pull request, by the builder and again by the follower:
 1. `git diff --stat` against its base names only `skill/scripts/factory.py`.
 2. `python3 tests/test_factory.py` and `FACTORY_TEST_HC=real python3 tests/test_factory.py` pass, with the test counts of the base (802 on the fake `hc` at `e44276b`).
 3. `python3 tests/qa.py run --fake` exits 0.
-4. The string check below prints nothing. Run it from the checkout's root with the base commit as its argument.5. After pull request 2: `python3 tests/qa.py run --rehearse` completes, since it drives the keeper with fake agents on a private `hc` core.
+4. The string check below prints nothing. Run it from the checkout's root with the base commit as its argument.
+5. After pull request 2: `python3 tests/qa.py run --rehearse` completes, since it drives the keeper with fake agents on a private `hc` core.
 
 ```python
 import ast, subprocess, sys
