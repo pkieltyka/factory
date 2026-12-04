@@ -609,7 +609,6 @@ OUTCOMES = ("sending", "delivered", "queued", "unconfirmed", "dropped")
 FINAL = ("delivered", "unconfirmed", "dropped")
 QUEUE_REASONS = ("waiting", "blocked", "not ready", "gone", "busy", "held")   # busy: a between-turns recipient is
 # working; held: a cancel was requested and the operator has not released it (#244)
-READ_QUEUE_REASONS = QUEUE_REASONS
 MOVES = {"sending": ("queued",), "delivered": ("sending",), "unconfirmed": ("sending",),
          "queued": ("queued", "sending"), "dropped": ("queued", "sending")}   # new outcome: allowed from these
 UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -684,6 +683,18 @@ def _review_problem(branch, commit):
     return None
 
 
+def _id_list(value):
+    return (isinstance(value, list) and bool(value)
+            and all(type(ident) is int and ident > 0 for ident in value)
+            and len(set(value)) == len(value))
+
+
+def _distinct(numbers):
+    if isinstance(numbers, (list, tuple)) and all(type(ident) is int for ident in numbers):
+        return list(dict.fromkeys(numbers))
+    return numbers
+
+
 def _record_problem(rec):
     """Why a decoded line is not a valid record on its own, or None. Unknown extra keys are allowed."""
     if not isinstance(rec, dict):
@@ -711,21 +722,15 @@ def _record_problem(rec):
             return "expected an absolute file path"
         if "meta" in rec and not isinstance(rec["meta"], dict):
             return "expected meta to be an object"
-        numbers = rec.get("replaces")
-        if "replaces" in rec and not (isinstance(numbers, list) and numbers   # types before hashing
-                                      and all(type(n) is int and n > 0 for n in numbers)
-                                      and len(set(numbers)) == len(numbers)):
+        if "replaces" in rec and not _id_list(rec["replaces"]):
             return "expected replaces to be distinct positive message ids"
         if rec.keys() & {"needs_reply", "no_wake", "reply_to"} and rec["kind"] != "say":
             return "only say messages can carry reply or update flags"
         for flag in ("needs_reply", "no_wake"):
             if flag in rec and rec[flag] is not True:
                 return f"expected {flag} to be true"
-        if "reply_to" in rec:
-            numbers = rec["reply_to"]
-            if not (isinstance(numbers, list) and numbers and all(type(n) is int and n > 0 for n in numbers)
-                    and len(set(numbers)) == len(numbers)):
-                return "expected reply_to to list distinct positive message IDs"
+        if "reply_to" in rec and not _id_list(rec["reply_to"]):
+            return "expected reply_to to list distinct positive message IDs"
         if rec.get("no_wake") and rec.keys() & {"needs_reply", "reply_to", "replaces"}:
             return "a deferred update cannot request a reply, link an answer or replace a message"
         if rec.keys() & {"review_branch", "review_commit"}:
@@ -742,7 +747,7 @@ def _record_problem(rec):
             return "expected a UTC at"
         if "why" in rec and not isinstance(why, str):
             return "expected why to be a string"
-        if o == "queued" and why not in READ_QUEUE_REASONS:
+        if o == "queued" and why not in QUEUE_REASONS:
             return "expected a queue reason"
         if o in ("unconfirmed", "dropped") and not (isinstance(why, str) and why.strip()):
             return f"expected a reason for {o}"
@@ -756,12 +761,8 @@ def _record_problem(rec):
             return f"expected the terminal ID of {o}"
         if o == "delivered" and not ("started" in rec and "turn" in rec):
             return "expected started and turn on delivered"
-        if "missed" in rec:
-            missed = rec["missed"]
-            if not (o == "delivered" and isinstance(missed, list) and missed
-                    and all(type(ident) is int and ident > 0 for ident in missed)
-                    and len(set(missed)) == len(missed)):
-                return "expected missed to name distinct positive message IDs on a delivered outcome"
+        if "missed" in rec and not (o == "delivered" and _id_list(rec["missed"])):
+            return "expected missed to name distinct positive message IDs on a delivered outcome"
     return None
 
 
@@ -1367,15 +1368,13 @@ class Log:
         if meta is not None:
             rec["meta"] = meta
         if replaces is not None:
-            ints = isinstance(replaces, (list, tuple)) and all(type(n) is int for n in replaces)
-            rec["replaces"] = list(dict.fromkeys(replaces)) if ints else replaces   # else refused just below
+            rec["replaces"] = _distinct(replaces)
         if needs_reply is not False:
             rec["needs_reply"] = needs_reply
         if no_wake is not False:
             rec["no_wake"] = no_wake
         if reply_to is not None:
-            ints = isinstance(reply_to, (list, tuple)) and all(type(n) is int for n in reply_to)
-            rec["reply_to"] = list(dict.fromkeys(reply_to)) if ints else reply_to
+            rec["reply_to"] = _distinct(reply_to)
         if review_branch is not None or review_commit is not None:
             rec["review_branch"] = review_branch
             rec["review_commit"] = review_commit.lower() if isinstance(review_commit, str) else review_commit
@@ -1893,6 +1892,13 @@ def read_team(state):
         raise Problem(f"{log.state}/team.json cannot be read: {error}", f"run {factory_command('up')}") from error
 
 
+def require_team(state):
+    team = read_team(state)
+    if not team:
+        raise Problem(f"no team.json in {state}", f"run {factory_command('up')}")
+    return team
+
+
 def _write_team_file(directory, team):
     _validate_team(team)
     data = json.dumps(team, allow_nan=False).encode() + b"\n"
@@ -1943,9 +1949,7 @@ def mark_stopped(state, terms, box):
     """Remember explicit stops before removing those terminals, so delayed refusals do not requeue."""
     log = open_log(state)
     with log.locked(exclusive=True) as directory:
-        team = _read_team_file(log.state, directory)
-        if not team:
-            raise Problem(f"no team.json in {log.state}", f"run {factory_command('up')}")
+        team = _require_team_file(log.state, directory)
         log._refresh(box)
         claimed = box.sending_terms()
         keep = [term for term in team.get("stopped", []) if term in claimed]
@@ -1961,9 +1965,7 @@ def set_held(state, names, on, guard=None, *, closed=None):
     log = open_log(state)
     names = tuple(names)
     with log.locked(exclusive=True) as directory:
-        team = _read_team_file(log.state, directory)
-        if not team:
-            raise Problem(f"no team.json in {log.state}", f"run {factory_command('up')}")
+        team = _require_team_file(log.state, directory)
         if guard is not None:
             box, check = guard
             log._refresh(box)
@@ -2041,9 +2043,7 @@ def _unsettled_refusal(error, term):
 def settle_refusal(log, box, ident, to, term, why):
     """Settle a member's definite pre-typing refusal against stop evidence under the same lock."""
     with log.locked(exclusive=True) as directory:
-        team = _read_team_file(log.state, directory)
-        if not team:
-            raise Problem(f"no team.json in {log.state}", f"run {factory_command('up')}")
+        team = _require_team_file(log.state, directory)
         log._refresh(box)
         current = box.outcome(ident, to)
         if current["o"] != "sending" or current["term"] != term:
@@ -2130,9 +2130,7 @@ def resolve_team(args, hc):
             if not isinstance(key, str) or not isinstance(label, str):
                 raise Problem("this pane has invalid Factory labels", f"run {factory_command('up')}")
             state = open_log(label).state
-            team = read_team(state)
-            if not team:
-                raise Problem(f"no team.json in {state}", f"run {factory_command('up')}")
+            team = require_team(state)
             if (team["team"] != key or state.parent.name != key or state.name != team["core"][:8]
                     or not os.path.isabs(team["root"])):
                 raise Problem(f"this pane's labels do not match {state}/team.json", f"run {factory_command('up')}")
@@ -2193,10 +2191,7 @@ def pending_lines(state, operator, now=None):
     parts = []
     for name, messages in pairs.items():
         oldest = messages[0]
-        seconds = max(0, int(now - datetime.datetime.fromisoformat(oldest["at"]).timestamp()))
-        minutes, seconds = divmod(seconds, 60)
-        hours, minutes = divmod(minutes, 60)
-        age = f"{hours}h{minutes}m" if hours else f"{minutes}m" if minutes else f"{seconds}s"
+        age = _age(now - datetime.datetime.fromisoformat(oldest["at"]).timestamp())
         outcome = box.outcome(oldest["id"], name)
         reason = outcome["why"] if outcome["o"] == "queued" else outcome["o"]
         parts.append(f"@{name} {len(messages)} (oldest {age}, {reason})")
@@ -2626,9 +2621,7 @@ class Keeper:
 
     def _read_team(self):
         try:
-            team = read_team(self.state)
-            if not team:
-                raise Problem(f"no team.json in {self.state}", f"run {factory_command('up')}")
+            team = require_team(self.state)
             if team["team"] != self.state.parent.name or team["core"][:8] != self.state.name:
                 raise Problem(f"{self.state}/team.json does not match its directory", f"run {factory_command('up')}")
         except Problem as error:
@@ -3349,9 +3342,7 @@ def _wait_for_beat(state, hc, terminal):
 
 def ensure_keeper(cfg, state, hc, view, force=False):
     """Return this team's keeper terminal, starting it headless if it is missing or stale."""
-    team = read_team(state)
-    if not team:
-        raise Problem(f"no team.json in {state}", f"run {factory_command('up')}")
+    team = require_team(state)
     log = open_log(state)
     if not force and team.get("up") is not True and not log.read_box()[1].waking_pending(cfg.operator["name"]):
         return None
