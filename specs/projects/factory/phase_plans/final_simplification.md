@@ -6,11 +6,11 @@ status: draft
 
 Base: master `e44276b`. Planned by architect; plan checked by reviewer; built by lead-dev with lead-dev-2 following; lead-dev-2 runs the real QA compare. Line numbers are `skill/scripts/factory.py` at the base.
 
-For this plan I read the whole file, and ran the unit suite once with line tracing to look for code that never runs. The file holds little to remove: 20 small duplicates and dead paths, listed below.
+For this plan I read the whole file, and ran the unit suite once with line tracing to look for code that never runs. The file holds little to remove: 19 small changes, listed below. Eighteen remove a duplicate or an unused piece, and one removes a dead path.
 
 ## Decision
 
-- The pass makes the 20 changes listed below and no others. Each was checked against the code and against how the tests use it.
+- The pass makes the 19 changes listed below and no others. Each was checked against the code and against how the tests use it.
 - Only `skill/scripts/factory.py` changes. No file under `tests/` changes, so the unchanged suite is the proof that behaviour held.
 - Three small pull requests by area go into an integration branch, `peter/202-simplify`. One final pull request takes that work to master from `peter/202-qa-result`, and the real QA run gates it.
 
@@ -55,7 +55,7 @@ Rejected:
 
 | # | Where | Change |
 |---|---|---|
-| 2.1 | 2814–2817, 2847–2850, 2907–2910, 3095–3099, 3225–3229, 2973 | Five places store a Factory note for the operator and refresh the box with the same two lines, and six places format the pane's time the same way. Add `Keeper._store_note(text, meta)`, which does `self.log.add("factory", [operator], text, kind="note", meta=meta)`, then `self.log.refresh(self.box)`, and returns the ID. Add `Keeper._stamp(wall=None)` for the time. At each of the five places the two store lines become one call, and `stamp = time.strftime(…)` becomes `stamp = self._stamp()` on the same line as now; `_quiet` passes its `wall`. The `emit` line of each place is not touched. So every step keeps its present position: `_held_notes` still clears `held_seen` after the refresh and before the clock is read, and `_unstarted_notes` still removes the case from `live` there. `_emit_outcome` uses `_stamp()`. Remove a local `operator` that this leaves unused. `_episode` is not touched: a test calls it on a stand-in keeper. |
+| 2.1 | 2814–2817, 2847–2850, 2907–2910, 3095–3099, 3225–3229, 2973 | Five places store a Factory note for the operator and refresh the box with the same two lines, and six places format the pane's time the same way. Add `Keeper._store_note(text, meta)`, which does `self.log.add("factory", [operator], text, kind="note", meta=meta)`, then `self.log.refresh(self.box)`, and returns the ID. Add `Keeper._stamp(wall=None)` for the time; it reads the clock only when `wall` is `None`, so a sampled time of zero is used as given. At each of the five places the two store lines become one call, and `stamp = time.strftime(…)` becomes `stamp = self._stamp()` on the same line as now; `_quiet` passes its `wall`. The `emit` line of each place is not touched. So every step keeps its present position: `_held_notes` still clears `held_seen` after the refresh and before the clock is read, and `_unstarted_notes` still removes the case from `live` there. `_emit_outcome` uses `_stamp()`. Remove a local `operator` that this leaves unused. `_episode` is not touched: a test calls it on a stand-in keeper. |
 | 2.2 | 5355, 3069, 2500, 6403 | "The ordinary copies waiting for a held member" is written four times. Keep `held_waiting(box, name)` and move it up beside `passes_hold` (2016). Delete `Keeper._held_waiting`; `_held_notes` (3082), `quiet_text` and `held_lines` use `held_waiting`, the last two through `len`. |
 | 2.3 | 2424, 3214–3215, 6282 | "The harness in a terminal: the one its live `status.app` names, else the formation's" is written three times. Add `status_harness(status, formed)` after `harness_for_app` (2366) and use it in `delivers_between_turns`, `_unstarted_notes` and `operator_unstarted`. |
 | 2.4 | 2443, 2780, 2790, 2940, 6377 | architecture.md §3 defines the operator as reachable when `view.operator` exists and its status is not null; five places spell that out. Add the property `View.operator_reachable` and use it there. Line 2755 asks a different question (present with no status) and stays. |
@@ -70,13 +70,13 @@ Rejected:
 |---|---|---|
 | 3.1 | 6115–6125 | `cmd_down` opens with the body of `_team_command` (5376). Call `_team_command(args, "down")`. |
 | 3.2 | 3845–3856, 4001–4012 | `cmd_drop` and `cmd_say` open with the same twelve lines: the `HC_TERMINAL_ID` test, `Hc()`, `resolve_team` with its three refusals, and the caller's labels. Add `_pane_team(args, refuse)` returning `(hc, cfg, state, me, labels)`. Each command keeps its own `refuse`, so the prefixes "nothing dropped" and "nothing sent" stay. |
-| 3.3 | 5241 | `cmd_harnesses` tests for "unknown Claude" in a problem's text. No `Problem` has that text. Remove the clause. |
-| 3.4 | 4341–4342 | `Checker.check` refuses a harness that is not in the table. `Config` refuses it first (496), on every path that builds a plan. Remove the two lines. |
-| 3.5 | 5562, 5548 | `_release_dropping` never reads `cfg`. Drop the parameter. |
-| 3.6 | 5307 | Delete the empty section heading "output helpers". |
+| 3.3 | 4341–4342 | `Checker.check` refuses a harness that is not in the table. `Config` refuses it first (496), on every path that builds a plan. Remove the two lines. |
+| 3.4 | 5562, 5548 | `_release_dropping` never reads `cfg`. Drop the parameter. |
+| 3.5 | 5307 | Delete the empty section heading "output helpers". |
 
 ## Looked at and left alone
 
+- **The "unknown Claude" clause in `cmd_harnesses`** (5241): no text in factory.py matches it, but `run_probe` (552) puts a harness's own error line into the problem, so a harness can still produce it (@architect-2 showed it with a fixture `pi`).
 - **`Log`'s damage messages written twice** (1147 and 1191; 1149 and 1226): one copy is for a missing state directory, the other for a missing file.
 - **The partial-box refusal in `_refresh` and `_check_out`** (1419, 1435): merging them changes which error a wrong call gets first.
 - **The guard steps in `Log.add`, `Log.drop_queued` and `set_held`:** they differ in when the box is refreshed.
@@ -138,7 +138,7 @@ If a gate row leaves `pass`, the merge is blocked. Running that row once more on
 ## Risks and gaps
 
 - **A real run is not deterministic.** A row can leave `pass` because an agent behaved differently. A rerun helps tell that from a regression, but the block stands until the owner decides.
-- **The trace was partial.** It covered the unit suite on the fake `hc`, and not a keeper that `hc` starts with a clean environment. I used it only to find candidates. The two dead paths (3.3, 3.4) were confirmed by reading.
+- **The trace was partial.** It covered the unit suite on the fake `hc`, and not a keeper that `hc` starts with a clean environment. I used it only to find candidates. The one dead path (3.3) was confirmed by reading: `Config` checks every member's harness whenever it is built, and `Checker.check` only ever gets plans made from a `Config`.
 - **QA-082 is new.** Its first real verdict comes from this run, so a `not_run` there says nothing about this pass.
 - **Order inside the keeper is not pinned by a test.** 2.1 keeps each place's steps where they are: store, refresh, the place's own bookkeeping, read the clock, print. The reviewer checks that by reading the five places.
 
