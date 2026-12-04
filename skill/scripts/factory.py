@@ -70,7 +70,13 @@ SAMPLE = "factory.toml.sample"    # the project's suggested formation: committed
 OPERATOR = "operator"  # the operator's @name, unless `[operator] name` in factory.toml says otherwise
 HC = os.environ.get("HC_BIN", "hc")
 HC_MIN = (0, 1, 20)
-VERSION = hashlib.sha1(SCRIPT.read_bytes()).hexdigest()[:12]
+
+
+def script_version():
+    return hashlib.sha1(SCRIPT.read_bytes()).hexdigest()[:12]
+
+
+VERSION = script_version()
 TICK = 1.0
 UNSTARTED_GRACE = 5     # seconds after an unstarted send before the member's idle turn is checked (keeper.md §5)
 LATCH_AFTER = 5
@@ -360,6 +366,10 @@ class View:
 
     def terminal(self, name: str) -> dict | None:
         return self._live.get(name)
+
+    @property
+    def operator_reachable(self) -> bool:
+        return self.operator is not None and self.operator.get("status") is not None
 
     def member_terminals(self) -> list[dict]:
         return [record for record in self._live.values() if record["labels"].get("factory.kind") == "member"]
@@ -684,6 +694,7 @@ def _review_problem(branch, commit):
 
 
 def _id_list(value):
+    """Check types before hashing so malformed, unhashable IDs are refused."""
     return (isinstance(value, list) and bool(value)
             and all(type(ident) is int and ident > 0 for ident in value)
             and len(set(value)) == len(value))
@@ -2020,6 +2031,12 @@ def passes_hold(msg):
     return msg["kind"] == "brief" or (msg["kind"] == "say" and msg.get("meta") == {"what": "cancel"})
 
 
+def held_waiting(box, name):
+    """The ordinary copies waiting for a held member, by ID."""
+    return [msg["id"] for msg, _ in box.pending(name)
+            if not passes_hold(msg) and box.outcome(msg["id"], name)["o"] == "queued"]
+
+
 def _held_in(log, directory):
     """team.json's held names, read through the directory descriptor of a lock the caller holds. A missing or
     unreadable file is Problem, never "nobody held": the callers then claim and drop nothing (architect-2)."""
@@ -2159,6 +2176,10 @@ def find_team(args):
 def _id_span(first, last):
     return (f"#{first}" if first == last else f"#{first} to #{last}",
             str(first) if first == last else f"{first}-{last}")
+
+
+def _ids(ids):
+    return ", ".join(f"#{i}" for i in ids)
 
 
 def deferred_line(box, operator, now, *, quiet=False):
@@ -2304,7 +2325,7 @@ def replace_lead(msg, to, box):
     if dropped := never_arrived(msg, to, box):
         shown = dropped[-10:]
         suffix = f" and {len(dropped) - len(shown)} earlier" if len(dropped) > len(shown) else ""
-        listed = ", ".join(f"#{ident}" for ident in shown)
+        listed = _ids(shown)
         command = factory_command("inbox", "--for", to, "--id", ",".join(map(str, shown)))
         lines.append(f"Replaced before reaching you: {listed}{suffix}. Read them with {command}.")
     return lines
@@ -2368,6 +2389,10 @@ def harness_for_app(app):
     return next((key for key, t in TABLE.items() if t.get("status_app") == app), None)
 
 
+def status_harness(status, formed):
+    return harness_for_app(status["app"]) if status.get("app") else formed
+
+
 def decide(name, msg, view, box, cfg, now, op_null_since, still_true=True, held=False):
     """Choose the first matching delivery action from keeper.md's decision table."""
     if name == cfg.operator["name"]:
@@ -2416,7 +2441,7 @@ def between_turns(status, formed, address):
 
 
 def delivers_between_turns(status, formed):
-    harness = harness_for_app(status["app"]) if status.get("app") else formed
+    harness = status_harness(status, formed)
     return TABLE.get(harness or "", {}).get("deliver") == "idle"
 
 
@@ -2434,8 +2459,7 @@ def _member_terminals(view, cfg):
 
 def quiet_now(view, box, cfg, wall_now, monotonic_now, inflight, op_null_since, held=()):
     """keeper.md §6: whether the team is quiet now. Quiet and ready notes are left out of the heads they could hide."""
-    operator = view.operator
-    if operator is None or operator.get("status") is None or operator["status"]["state"] == "working" or inflight:
+    if not view.operator_reachable or view.operator["status"]["state"] == "working" or inflight:
         return False
     for name in cfg.members:
         t = view.terminal(name)
@@ -2492,8 +2516,7 @@ def quiet_text(view, box, cfg, wall_now, quiet_for, held=(), *, waived=None):
                  else " Last sent none.")
         lines.append(line)
     for name in held:
-        waiting = sum(1 for msg, _ in box.pending(name)
-                      if not passes_hold(msg) and box.outcome(msg["id"], name)["o"] == "queued")
+        waiting = len(held_waiting(box, name))
         lines.append(f"{name} is held after a cancel with {waiting} messages waiting: release or drop them.")
     if tentative:
         lines.append("A member whose last received message is newer than anything it sent may owe a reply.")
@@ -2672,7 +2695,7 @@ class Keeper:
             return
         self._version_at = now + 30
         try:
-            installed = hashlib.sha1(SCRIPT.read_bytes()).hexdigest()[:12]
+            installed = script_version()
         except OSError:
             return
         if installed != VERSION:
@@ -2684,7 +2707,7 @@ class Keeper:
         return not self.inflight and self.ready_job is None and not self.unsettled
 
     def _reexec(self):
-        argv = [sys.executable, str(SCRIPT), "keeper", "--state", str(self.state)]
+        argv = keeper_argv(self.state)
         self.emit("keeper restarting: new Factory version")
         try:
             self._execv(sys.executable, argv)   # the lock fd is close-on-exec: the new image takes it again
@@ -2770,17 +2793,23 @@ class Keeper:
                 self._deliver(view, now)
             operator = self.cfg.operator["name"]
             if (self.team.get("up") is not True and not self.inflight
-                    and (not view.operator or view.operator.get("status") is None
-                         or not self.box.waking_pending(operator))):
+                    and (not view.operator_reachable or not self.box.waking_pending(operator))):
                 self.stop = "team is down"
         except (LogDamage, NotStored, OSError) as error:
             self._log_failed(error)
         self._show_title()
 
+    def _store_note(self, text, meta):
+        ident = self.log.add("factory", [self.cfg.operator["name"]], text, kind="note", meta=meta)[0]
+        self.log.refresh(self.box)
+        return ident
+
+    def _stamp(self, wall=None):
+        return time.strftime("%H:%M:%S", time.localtime(self.clock.time() if wall is None else wall))
+
     def _member_notes(self, view):
         """keeper.md §5: housekeeping on briefed member terminals, then one note per new episode for the operator."""
-        operator = self.cfg.operator["name"]
-        reachable = view.operator is not None and view.operator.get("status") is not None
+        reachable = view.operator_reachable
         briefed = self.box.briefed()
         for name in self.cfg.members:
             live = view.terminal(name)
@@ -2804,9 +2833,8 @@ class Keeper:
             last = self.box.last_note(address)
             if last is not None and last.get("what") == meta["what"] and last.get("since") == meta.get("since"):
                 continue                     # the same episode: noted already, maybe before a restart
-            ident = self.log.add("factory", [operator], text, kind="note", meta=meta)[0]
-            self.log.refresh(self.box)
-            stamp = time.strftime("%H:%M:%S", time.localtime(self.clock.time()))
+            ident = self._store_note(text, meta)
+            stamp = self._stamp()
             self.emit(f"{stamp} #{ident} note: @{name} {meta['what']}")
 
     def _quiet(self, view, now):
@@ -2824,12 +2852,11 @@ class Keeper:
         if self.quiet_since is None or sample != self._quiet_sample:
             self.quiet_since = now           # activity between two quiet samples starts the grace again
         self._quiet_sample = sample
-        operator = self.cfg.operator["name"]
         if view.operator["status"]["state"] == "blocked":
             return
         self._eligible = True                # quiet, reachable and unblocked: the interval goes on
         if told:
-            self._ready(q, view, now)
+            self._ready(q, now)
             return
         self.ready_next = None
         if now - self.quiet_since < self.cfg.quiet_grace:
@@ -2837,16 +2864,15 @@ class Keeper:
         meta = {"what": "quiet", "turns": sample[0], "deliveries": sample[1]}
         text = quiet_text(view, self.box, self.cfg, wall, now - self.quiet_since,
                           self.team.get("held") or {}, waived=self.team.get("reply_waived"))
-        ident = self.log.add("factory", [operator], text, kind="note", meta=meta)[0]
-        self.log.refresh(self.box)
-        stamp = time.strftime("%H:%M:%S", time.localtime(wall))
+        ident = self._store_note(text, meta)
+        stamp = self._stamp(wall)
         self.emit(f"{stamp} #{ident} note: team quiet for {_age(now - self.quiet_since)}")
 
     def _ready_key(self, q):
         """A check belongs to its quiet note, the config and command it ran with, and the eligibility interval."""
         return q["id"], self._cfg_stamp, self.cfg.ready_check, self._quiet_epoch
 
-    def _ready(self, q, view, now):
+    def _ready(self, q, now):
         """keeper.md §6 step 4 and phase_6.md §4: the owner's ready check, once a period while told."""
         done, self._ready_done = self._ready_done, None
         if done is not None and done[1] == self._ready_key(q) and not self._cfg_failed:
@@ -2897,9 +2923,8 @@ class Keeper:
             return
         text = "ready work:\n" + "\n".join(work.splitlines()[:20])
         meta = {"what": "ready", "digest": digest, "quiet_id": q["id"]}
-        ident = self.log.add("factory", [self.cfg.operator["name"]], text[:2000], kind="note", meta=meta)[0]
-        self.log.refresh(self.box)
-        stamp = time.strftime("%H:%M:%S", time.localtime(self.clock.time()))
+        ident = self._store_note(text[:2000], meta)
+        stamp = self._stamp()
         self.emit(f"{stamp} #{ident} note: ready work")
 
     def _fresh_candidates(self, name, messages, view, now):
@@ -2929,9 +2954,8 @@ class Keeper:
         return kept, fresh, still_eligible
 
     def _true_in(self, msg, view, team, now):
-        operator = view.operator
-        if (not team or team.get("up") is not True or operator is None or operator.get("status") is None
-                or operator["status"]["state"] == "blocked"):
+        if (not team or team.get("up") is not True or not view.operator_reachable
+                or view.operator["status"]["state"] == "blocked"):
             return False
         if not quiet_now(view, self.box, self.cfg, self.clock.time(), now, self.inflight, self.op_null_since,
                          held=team.get("held") or {}):
@@ -2963,7 +2987,7 @@ class Keeper:
         return {"what": "error", **meta}, f"{name} hit an error{detail}."
 
     def _emit_outcome(self, msg, recipient, outcome, why=None):
-        stamp = time.strftime("%H:%M:%S", time.localtime(self.clock.time()))
+        stamp = self._stamp()
         sender = "factory" if msg["kind"] == "note" else f"@{msg['from']}"
         suffix = f": {why[:80]}" if why else ""
         self.emit(f"{stamp} #{msg['id']} {sender} -> @{recipient} {outcome}{suffix}")
@@ -3059,20 +3083,16 @@ class Keeper:
             if current["o"] == "queued" and current.get("why") != "held" and not passes_hold(msg):
                 self._record(msg, name, "queued", why="held")
 
-    def _held_waiting(self, name):
-        return [msg["id"] for msg, _ in self.box.pending(name)
-                if not passes_hold(msg) and self.box.outcome(msg["id"], name)["o"] == "queued"]
-
     def _held_notes(self, view):
         """One note to the operator per hold whose member has sat idle with ordinary messages waiting for the quiet
         grace, whether or not the rest of the team is quiet (#244, the operator's condition)."""
-        operator, now = self.cfg.operator["name"], self.clock.monotonic()
+        now = self.clock.monotonic()
         held = self.team.get("held") or {}
         for key in [k for k in self.held_seen if held.get(k[0]) != k[1]]:
             self.held_seen.pop(key)
         for name, since in held.items():
             record = view.terminal(name) if name in self.cfg.members else None
-            waiting = self._held_waiting(name)
+            waiting = held_waiting(self.box, name)
             meta = {"what": "held", "about": name, "since": since}
             if (record is None or (record.get("status") or {}).get("state") not in ("idle", "done") or not waiting
                     or any(m.get("kind") == "note" and m.get("meta") == meta for m in self.box.msgs.values())):
@@ -3081,14 +3101,13 @@ class Keeper:
             first = self.held_seen.setdefault((name, since), now)
             if now - first < self.cfg.quiet_grace:
                 continue
-            ids = ", ".join(f"#{i}" for i in waiting)
+            ids = _ids(waiting)
             text = (f"{name} is held after a cancel and idle, with {len(waiting)} messages waiting ({ids}). Read its"
                     f" report, then discard the ones you do not want with {factory_command('drop', 'N...')} and run"
                     f" {factory_command('release', name)}.")
-            ident = self.log.add("factory", [operator], text, kind="note", meta=meta)[0]
-            self.log.refresh(self.box)
+            ident = self._store_note(text, meta)
             self.held_seen.pop((name, since), None)
-            stamp = time.strftime("%H:%M:%S", time.localtime(self.clock.time()))
+            stamp = self._stamp()
             self.emit(f"{stamp} #{ident} note: @{name} held with {len(waiting)} waiting")
 
     def _claim(self, messages, name, term, cond=None, *, still_eligible=None, updates=(), limit=None):
@@ -3140,7 +3159,7 @@ class Keeper:
         try:
             if self.stop:
                 raise HcDown(False, "keeper stopped before sending")
-            result = self.hc.send(term, wire, cond) if cond else self.hc.send(term, wire)
+            result = self.hc.send(term, wire, cond)
         except Exception as error:
             result = error
         self.results.put((name, ids, term, result))
@@ -3204,8 +3223,7 @@ class Keeper:
             if not record or record["address"] != term or status.get("state") not in ("idle", "done") \
                     or record.get("turn") != turn:
                 continue                     # it started after all, or the pane changed
-            harness = harness_for_app(status["app"]) if status.get("app") else \
-                (self.cfg.members.get(name) or {}).get("harness")       # the live app first (@architect-2)
+            harness = status_harness(status, (self.cfg.members.get(name) or {}).get("harness"))
             if TABLE.get(harness or "", {}).get("unstarted") != "note":
                 continue
             label = TABLE[harness].get("label", harness)
@@ -3215,10 +3233,9 @@ class Keeper:
                     f" give its sender and exact text to a person, who compares them with the input in {term} and"
                     f" presses Enter there only if that message is still waiting.")
             meta = {"what": "unstarted", "about": name, "term": term, "id": ident}
-            note = self.log.add("factory", [operator], text, kind="note", meta=meta)[0]
-            self.log.refresh(self.box)
+            note = self._store_note(text, meta)
             live.discard((name, ident))
-            stamp = time.strftime("%H:%M:%S", time.localtime(self.clock.time()))
+            stamp = self._stamp()
             self.emit(f"{stamp} #{note} note: @{name} unstarted #{ident}")
         for key in set(self.unstarted_seen) - live:
             del self.unstarted_seen[key]
@@ -3340,6 +3357,10 @@ def _wait_for_beat(state, hc, terminal):
         time.sleep(0.1)
 
 
+def keeper_argv(state):
+    return [sys.executable, str(SCRIPT), "keeper", "--state", str(state)]
+
+
 def ensure_keeper(cfg, state, hc, view, force=False):
     """Return this team's keeper terminal, starting it headless if it is missing or stale."""
     team = require_team(state)
@@ -3376,7 +3397,7 @@ def ensure_keeper(cfg, state, hc, view, force=False):
                 except HcError as error:
                     if error.kind != "not_found":
                         raise
-        argv = [sys.executable, str(SCRIPT), "keeper", "--state", str(log.state)]
+        argv = keeper_argv(log.state)
         env = {"PATH": os.environ.get("PATH", "")}
         if "HC_BIN" in os.environ:
             env["HC_BIN"] = os.environ["HC_BIN"]
@@ -5334,23 +5355,13 @@ def cancel_text(operator, reason, earlier):
     lines = ["Your current task is cancelled. Stop it now and do not continue it."]
     if reason:
         lines.append(reason.rstrip("\n"))
-    listed = (": " + ", ".join(f"#{i}" for i in earlier)) if earlier else ""
+    listed = ": " + _ids(earlier) if earlier else ""
     lines.append(f"Do not undo anything. Do not act on messages you received before this one{listed} unless"
                  f" {operator} repeats them.")
     lines.append(f"Send {operator} a report with the say command in your standing instructions: what you changed"
                  " (files, commits, pushes), what is unfinished, and any command you left running. Then wait for new"
                  " instructions.")
     return "\n".join(lines) + "\n"
-
-
-def held_waiting(box, name):
-    """The ordinary copies waiting for a held member, by ID."""
-    return [msg["id"] for msg, _ in box.pending(name)
-            if not passes_hold(msg) and box.outcome(msg["id"], name)["o"] == "queued"]
-
-
-def _ids(ids):
-    return ", ".join(f"#{i}" for i in ids)
 
 
 def _operator_pane(hc, team, verb):
@@ -6270,7 +6281,7 @@ def operator_unstarted(terminal, box, cfg):
     -> one line per delivery to the operator (notes excepted) that did not start a turn while it is still idle at
     that turn, on a harness that can hold a typed message unsent; [] otherwise."""
     status = terminal.get("status") or {}
-    harness = harness_for_app(status.get("app")) if status.get("app") else cfg.operator.get("harness")
+    harness = status_harness(status, cfg.operator.get("harness"))
     if TABLE.get(harness or "", {}).get("unstarted") != "note":
         return []
     name = cfg.operator["name"]
@@ -6365,7 +6376,7 @@ def cmd_status(args):
             if term not in briefed and view.state(name) not in ("starting", "gone"):
                 pending = _pending_brief_line(box, name)
                 print(pending or f"@{name} has no confirmed brief: run {factory_command('brief', '--send', name)}")
-    reachable = view.operator is not None and view.operator.get("status") is not None
+    reachable = view.operator_reachable
     print("operator: reachable" if reachable
           else f"operator: not reachable: run {factory_command('up')} in the operator's pane")
     if reachable and box is not None:
@@ -6391,8 +6402,7 @@ def held_lines(team, box):
     """status: each held member, since when, how many ordinary messages wait for it, and how to release it (#244)."""
     lines = []
     for name, since in (team.get("held") or {}).items():
-        waiting = "?" if box is None else sum(1 for msg, _ in box.pending(name)
-                                              if not passes_hold(msg) and box.outcome(msg["id"], name)["o"] == "queued")
+        waiting = "?" if box is None else len(held_waiting(box, name))
         lines.append(f"held: @{name} since {since}, {waiting} waiting; release with: {factory_command('release', name)}")
     return lines
 
