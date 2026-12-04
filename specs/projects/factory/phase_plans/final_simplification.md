@@ -12,7 +12,7 @@ For this plan I read the whole file, and ran the unit suite once with line traci
 
 - The pass makes the 20 changes listed below and no others. Each was checked against the code and against how the tests use it.
 - Only `skill/scripts/factory.py` changes. No file under `tests/` changes, so the unchanged suite is the proof that behaviour held.
-- Three small pull requests by area go into an integration branch, `peter/202-simplify`. One final pull request takes that branch to master, and the real QA run gates it.
+- Three small pull requests by area go into an integration branch, `peter/202-simplify`. One final pull request takes that work to master from `peter/202-qa-result`, and the real QA run gates it.
 
 The integration branch is there because the real run happens once, at the end. If the area pull requests merged to master one by one, a gate row that left `pass` would be found after the merges it should have blocked.
 
@@ -94,7 +94,7 @@ Rejected:
 
 1. @lead-dev creates `peter/202-simplify` from `e44276b`, with this plan as its first commit, and pushes it.
 2. Each area branch starts from the head of `peter/202-simplify`, in the order 1, 2, 3, the next after the one before has merged. Its pull request targets `peter/202-simplify`. @reviewer gives the exact-head verdict, CI runs as for any pull request, and @operator squash-merges it into the integration branch.
-3. The final pull request is `peter/202-simplify` to master. It adds no code: only the real run's result file.
+3. After the real run, @lead-dev-2 cuts `peter/202-qa-result` from the approved head of `peter/202-simplify` and commits only the run's result file there. The final pull request is that branch to master. It adds no code.
 
 ## Proof
 
@@ -127,10 +127,10 @@ for text in sorted(texts(open(path).read()) - old):
 
 The final pull request, by @lead-dev-2:
 
-1. `git diff` between the approved head of pull request 3 and `peter/202-simplify` is empty.
+1. `git diff` between the approved head of pull request 3 and `peter/202-simplify` is empty. That head is the candidate.
 2. `python3 tests/qa.py run --real --candidate DIR --sha SHA`, with DIR a clean detached checkout of that head.
 3. `python3 tests/qa.py compare tests/qa-results/97b0f64e9b669b39bb4545d5a1295462446fbb6e-real-20261203T205647Z-903079889-3436945.json NEW` exits 0. An exit of 1 means a gate row left `pass`, and that blocks the merge.
-4. The result file is committed under `tests/qa-results/` on the integration branch, as #297 did for the baseline.
+4. The result file is committed under `tests/qa-results/` on `peter/202-qa-result`. It names the candidate's SHA, not the commit that adds it, as in #297. `git diff --stat` between `peter/202-simplify` and the final head names only that file.
 
 `compare` will print changes that come from the QA tuning in #298 and not from this pass: QA-034 from `not_run` to `pass`, QA-038 to `absent`, and the new QA-082 from `absent`. QA-059 may stay `not_run`. Observed rows may change and never gate.
 
@@ -143,6 +143,7 @@ If a gate row leaves `pass`: run that row once more on the same candidate with `
 - **QA-082 is new.** Its first real verdict comes from this run, so a `not_run` there says nothing about this pass.
 - **Order inside the keeper is not pinned by a test.** 2.1 keeps the order store, refresh, print by rule; the reviewer checks it by reading.
 
-## Questions
+## Decided by @operator (2026-12-04)
 
-- @operator: the three area pull requests target `peter/202-simplify`, not master, and only the final one reaches master. FACTORY.md says work reaches master only through a pull request, which still holds. Is that shape accepted?
+- The shape: the three area pull requests target `peter/202-simplify`, and only the final pull request reaches master.
+- The result file: @lead-dev-2 commits it on `peter/202-qa-result`, and the final pull request goes from that branch.
