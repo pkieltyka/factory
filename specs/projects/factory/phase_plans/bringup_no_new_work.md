@@ -31,9 +31,9 @@ Nothing else in `SKILL.md` changes.
 
 Replace the step's last sentence, "Verify the task still needs assignment before sending it.", with:
 
-> Before sending a member its task again, check that the task is still unfinished. When the owner asked only to bring the team up, send nothing else: the [bring-up rule in SKILL.md](../SKILL.md#commands) covers new items and work reserved for the owner.
+> Before sending a member its task again, check that the task is still unfinished. When the owner asked only to bring the team up, start no new tracker item, and in every case assign no work reserved for the owner: see the [bring-up rule in SKILL.md](../SKILL.md#commands).
 
-The limit is tied to the request. When the owner assigns a new item with the bring-up, or has already told the operator to work the board, this step does not stop a new assignment. The ban on owner-reserved work holds in every case and stays in `SKILL.md`, which is always loaded.
+The limit is tied to the request and to new tracker items. When the owner assigns a new item with the bring-up, or has already told the operator to work the board, this step does not stop a new assignment. It never stops a message that reconciles or resumes existing work, such as asking for a missing report or for evidence. The ban on owner-reserved work is stated here without a condition, as it is in `SKILL.md`.
 
 The rest of step 4, the heading and its anchor stay. `SKILL.md` links to `#reconcile-before-assigning`.
 
@@ -53,7 +53,8 @@ The rest of step 4, the heading and its anchor stay. `SKILL.md` links to `#recon
         steps = recover.split("## Reconcile before assigning", 1)[1].split("\n## ", 1)[0]
         self.assertNotIn("still needs assignment", steps)
         self.assertIn("check that the task is still unfinished", steps)
-        self.assertIn("When the owner asked only to bring the team up, send nothing else", steps)
+        self.assertIn("When the owner asked only to bring the team up, start no new tracker item", steps)
+        self.assertIn("in every case assign no work reserved for the owner", steps)
         self.assertIn("(../SKILL.md#commands)", steps)
 ```
 
