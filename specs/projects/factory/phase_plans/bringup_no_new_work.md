@@ -31,7 +31,9 @@ Nothing else in `SKILL.md` changes.
 
 Replace the step's last sentence, "Verify the task still needs assignment before sending it.", with:
 
-> Send a member only a task it already had, after checking that the task is still unfinished. Other items follow the bring-up rule in [SKILL.md](../SKILL.md#commands).
+> Before sending a member its task again, check that the task is still unfinished. When the owner asked only to bring the team up, send nothing else: the [bring-up rule in SKILL.md](../SKILL.md#commands) covers new items and work reserved for the owner.
+
+The limit is tied to the request. When the owner assigns a new item with the bring-up, or has already told the operator to work the board, this step does not stop a new assignment. The ban on owner-reserved work holds in every case and stays in `SKILL.md`, which is always loaded.
 
 The rest of step 4, the heading and its anchor stay. `SKILL.md` links to `#reconcile-before-assigning`.
 
@@ -50,7 +52,8 @@ The rest of step 4, the heading and its anchor stay. `SKILL.md` links to `#recon
         recover = (factory.SKILL / "references" / "cmd_continue.md").read_text()
         steps = recover.split("## Reconcile before assigning", 1)[1].split("\n## ", 1)[0]
         self.assertNotIn("still needs assignment", steps)
-        self.assertIn("only a task it already had", steps)
+        self.assertIn("check that the task is still unfinished", steps)
+        self.assertIn("When the owner asked only to bring the team up, send nothing else", steps)
         self.assertIn("(../SKILL.md#commands)", steps)
 ```
 
@@ -90,6 +93,6 @@ QA-083 is unused: the highest ID is QA-082, and the dropped ones are QA-014, QA-
 ## Risks and open points
 
 - **`ready work` notes.** `leading.md` says of a `ready work` note: "Read the current tracker and take its next ready item if you can assign it." After a bare bring-up the team is quiet, so with a ready check set, that note arrives within minutes. Without the clause "even when a `ready work` note arrives", the two texts disagree and the note wins in practice. The clause settles it inside `SKILL.md`, in six words. Owner: @operator, to strike the clause if the owner means a ready check to count as their word.
-- **After compaction.** `SKILL.md` tells a compacted operator to reread the active command's reference. The new sentence in `cmd_continue.md` restricts nothing by itself: it points at the rule, and the rule applies only to a request that asked for nothing but the bring-up. An operator the owner already told to work the board keeps working it.
+- **After compaction.** `SKILL.md` tells a compacted operator to reread the active command's reference. The new limit in `cmd_continue.md` names its condition, a request that asked for nothing but the bring-up, as the rule in `SKILL.md` does. An operator the owner already told to work the board keeps working it.
 - **Other texts that describe working through ready items** are unchanged and still true once the owner has given the word: `leading.md` "Autonomous operation", `skill/templates/FACTORY.md` step 7 ("Takes the next ready item without asking."), `README.md` line 11 and `docs/getting-started.md` line 89. None of them says what a bare bring-up does.
 - **Not verified here:** that an operator follows the new sentences. No test in this change can show it.
