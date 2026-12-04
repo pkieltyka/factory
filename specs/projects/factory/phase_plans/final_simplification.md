@@ -55,7 +55,7 @@ Rejected:
 
 | # | Where | Change |
 |---|---|---|
-| 2.1 | 2814–2817, 2847–2850, 2907–2910, 3095–3099, 3225–3229, 2973 | Five places store a Factory note for the operator, refresh the box and print `<time> #<id> note: <summary>`. Add `Keeper._stamp(wall=None)` and `Keeper._note(text, meta, summary, wall=None)`, which returns the ID. Keep the order: store, refresh, read the clock, print. `_quiet` passes its `wall`, as it prints that time now. `_emit_outcome` uses `_stamp()`. Remove a local `operator` that this leaves unused. `_episode` is not touched: a test calls it on a stand-in keeper. |
+| 2.1 | 2814–2817, 2847–2850, 2907–2910, 3095–3099, 3225–3229, 2973 | Five places store a Factory note for the operator and refresh the box with the same two lines, and six places format the pane's time the same way. Add `Keeper._store_note(text, meta)`, which does `self.log.add("factory", [operator], text, kind="note", meta=meta)`, then `self.log.refresh(self.box)`, and returns the ID. Add `Keeper._stamp(wall=None)` for the time. At each of the five places the two store lines become one call, and `stamp = time.strftime(…)` becomes `stamp = self._stamp()` on the same line as now; `_quiet` passes its `wall`. The `emit` line of each place is not touched. So every step keeps its present position: `_held_notes` still clears `held_seen` after the refresh and before the clock is read, and `_unstarted_notes` still removes the case from `live` there. `_emit_outcome` uses `_stamp()`. Remove a local `operator` that this leaves unused. `_episode` is not touched: a test calls it on a stand-in keeper. |
 | 2.2 | 5355, 3069, 2500, 6403 | "The ordinary copies waiting for a held member" is written four times. Keep `held_waiting(box, name)` and move it up beside `passes_hold` (2016). Delete `Keeper._held_waiting`; `_held_notes` (3082), `quiet_text` and `held_lines` use `held_waiting`, the last two through `len`. |
 | 2.3 | 2424, 3214–3215, 6282 | "The harness in a terminal: the one its live `status.app` names, else the formation's" is written three times. Add `status_harness(status, formed)` after `harness_for_app` (2366) and use it in `delivers_between_turns`, `_unstarted_notes` and `operator_unstarted`. |
 | 2.4 | 2443, 2780, 2790, 2940, 6377 | architecture.md §3 defines the operator as reachable when `view.operator` exists and its status is not null; five places spell that out. Add the property `View.operator_reachable` and use it there. Line 2755 asks a different question (present with no status) and stays. |
@@ -103,8 +103,7 @@ Each area pull request, by the builder and again by the follower:
 1. `git diff --stat` against its base names only `skill/scripts/factory.py`.
 2. `python3 tests/test_factory.py` and `FACTORY_TEST_HC=real python3 tests/test_factory.py` pass, with the test counts of the base (802 on the fake `hc` at `e44276b`).
 3. `python3 tests/qa.py run --fake` exits 0.
-4. The string check below prints nothing. Run it from the checkout's root with the base commit as its argument. Pull request 2 is the one exception: 2.1 cuts existing lines at a new place, so the check prints `' note: '` and `'ready work'` there, and nothing else.
-5. After pull request 2: `python3 tests/qa.py run --rehearse` completes, since it drives the keeper with fake agents on a private `hc` core.
+4. The string check below prints nothing. Run it from the checkout's root with the base commit as its argument.5. After pull request 2: `python3 tests/qa.py run --rehearse` completes, since it drives the keeper with fake agents on a private `hc` core.
 
 ```python
 import ast, subprocess, sys
@@ -134,16 +133,17 @@ The final pull request, by @lead-dev-2:
 
 `compare` will print changes that come from the QA tuning in #298 and not from this pass: QA-034 from `not_run` to `pass`, QA-038 to `absent`, and the new QA-082 from `absent`. QA-059 may stay `not_run`. Observed rows may change and never gate.
 
-If a gate row leaves `pass`: run that row once more on the same candidate with `--only` and report both attempts, as qa_gate.md rules. If it still does not pass, the merge stays blocked. Running the row with `--only` at each area's merge commit on the integration branch names the area.
+If a gate row leaves `pass`, the merge is blocked. Running that row once more on the same candidate with `--only` is extra evidence: both attempts are reported, as qa_gate.md rules, and a passing rerun does not clear the block. @operator takes that case to the owner. Running the row with `--only` at each area's merge commit on the integration branch names the area.
 
 ## Risks and gaps
 
-- **A real run is not deterministic.** A row can leave `pass` because an agent behaved differently. The rerun rule above separates that from a regression; @operator decides a row that fails once and passes once.
+- **A real run is not deterministic.** A row can leave `pass` because an agent behaved differently. A rerun helps tell that from a regression, but the block stands until the owner decides.
 - **The trace was partial.** It covered the unit suite on the fake `hc`, and not a keeper that `hc` starts with a clean environment. I used it only to find candidates. The two dead paths (3.3, 3.4) were confirmed by reading.
 - **QA-082 is new.** Its first real verdict comes from this run, so a `not_run` there says nothing about this pass.
-- **Order inside the keeper is not pinned by a test.** 2.1 keeps the order store, refresh, print by rule; the reviewer checks it by reading.
+- **Order inside the keeper is not pinned by a test.** 2.1 keeps each place's steps where they are: store, refresh, the place's own bookkeeping, read the clock, print. The reviewer checks that by reading the five places.
 
 ## Decided by @operator (2026-12-04)
 
 - The shape: the three area pull requests target `peter/202-simplify`, and only the final pull request reaches master.
 - The result file: @lead-dev-2 commits it on `peter/202-qa-result`, and the final pull request goes from that branch.
+- A gate row that leaves `pass` blocks the merge. A rerun is extra evidence and does not clear the block; that case goes to the owner.
