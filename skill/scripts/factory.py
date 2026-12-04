@@ -3848,12 +3848,7 @@ def drop_lines(box, numbers, dropped, target=None):
     return lines, done
 
 
-def cmd_drop(args):
-    """Drop the copies of chosen messages that are still waiting; nothing else changes (#244, §4)."""
-    def refuse(reason):
-        print(f"nothing dropped: {reason}", file=sys.stderr)
-        sys.exit(2)
-
+def _pane_team(args, refuse):
     if not os.environ.get("HC_TERMINAL_ID"):
         refuse("run up first")
     hc = Hc()
@@ -3866,6 +3861,16 @@ def cmd_drop(args):
     except SystemExit:
         refuse("run up first")
     labels = me["labels"] if me else {}
+    return hc, cfg, state, me, labels
+
+
+def cmd_drop(args):
+    """Drop the copies of chosen messages that are still waiting; nothing else changes (#244, §4)."""
+    def refuse(reason):
+        print(f"nothing dropped: {reason}", file=sys.stderr)
+        sys.exit(2)
+
+    hc, cfg, state, _, labels = _pane_team(args, refuse)
     caller = labels.get("factory.member")
     if (not labels.get("factory.team") or not labels.get("factory.dir")
             or labels.get("factory.kind") not in ("member", "operator") or not isinstance(caller, str) or not caller):
@@ -4010,18 +4015,7 @@ def cmd_say(args):
         print(f"nothing sent: {reason}", file=sys.stderr)
         sys.exit(2)
 
-    if not os.environ.get("HC_TERMINAL_ID"):
-        refuse("run up first")
-    hc = Hc()
-    try:
-        cfg, state, me = resolve_team(args, hc)
-    except Problem as error:
-        refuse(state_access_error(None, error) or f"{error.what}; {error.fix}")
-    except (HcDown, HcError) as error:
-        refuse(str(error))
-    except SystemExit:
-        refuse("run up first")
-    labels = me["labels"] if me else {}
+    hc, cfg, state, me, labels = _pane_team(args, refuse)
     if not labels.get("factory.team") or not labels.get("factory.dir"):
         refuse("run up first")
     kind = labels.get("factory.kind")
@@ -4350,8 +4344,6 @@ class Checker:
     def check(self, p):
         """-> member dict with a launch-ready model, or raises Problem."""
         harness, model, thinking = p["harness"], p["model"], p["thinking"]
-        if harness not in TABLE:
-            raise Problem(f"harness {harness!r} is not supported", f"Use one of: {', '.join(HARNESSES)}.")
         if not shutil.which(harness):
             raise Problem(f"{harness} is not installed (not on PATH)", TABLE[harness]["install"])
         if not model:
@@ -5315,9 +5307,6 @@ def cmd_check(args):
         sys.exit(2)
 
 
-
-# ================================================================ output helpers
-
 # ================================================================ team commands
 # launch_layout.md §§2, 6, 8 and cli_skill.md §2
 
@@ -5547,7 +5536,7 @@ def _release(cfg, hc, team, state, names, drop):
     code = 0
     for name in names:
         if drop:
-            code |= _release_dropping(cfg, log, state, view, name, operator)
+            code |= _release_dropping(log, state, view, name, operator)
             continue
         set_held(state, [name], False)
         try:
@@ -5561,7 +5550,7 @@ def _release(cfg, hc, team, state, names, drop):
     return code
 
 
-def _release_dropping(cfg, log, state, view, name, operator):
+def _release_dropping(log, state, view, name, operator):
     """release --drop-queued for one member: list, then drop exactly the listed copies, then release."""
     box = log.read_box()[1]
     ids = held_waiting(box, name)
@@ -6114,17 +6103,8 @@ def _up(cfg, args, hc, team, operator, state, names, me_id):
 
 
 def cmd_down(args):
-    if not os.environ.get("HC_TERMINAL_ID"):
-        stop_with("run down from the operator's pane")
-    hc = Hc()
-    try:
-        cfg, state, _ = resolve_team(args, hc)
-    except HcDown as error:
-        stop_with(f"hc is not reachable: {error}")
-    except Problem as error:
-        stop_with(state_access_error(None, error) or f"{error.what}; {error.fix}")
+    hc, cfg, state, team = _team_command(args, "down")
     names = selected_names(cfg, args.names)
-    team = team_key(cfg.root)
     lock = lifecycle_lock(state)
     try:
         if getattr(args, "cancel", False):           # #244: hold first, so nothing ordinary reaches them later
