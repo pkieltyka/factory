@@ -6377,12 +6377,11 @@ def omp_model_problem(model):
     except (OSError, subprocess.SubprocessError):
         return f"omp could not list its available models. {hint}"
     module = factory_module(ROOT / "skill" / "scripts" / "factory.py")
-    models = set(module.listed_models(result.stdout))
-    selected = model.partition("#")[0]
-    # A qualified selector must match its provider too: openrouter/openai/… cannot serve openai/….
-    if selected in models or ("/" not in selected and sum(m.endswith("/" + selected) for m in models) == 1):
-        return None
-    return f"omp model {model!r} is unavailable. {hint}"
+    try:
+        module.resolve_listed(model, module.listed_models(result.stdout), "omp")
+    except module.Problem as error:
+        return f"{error.what}. {hint}"
+    return None
 
 
 def qualify(target, role=None, cases=None, json_path=None, fixture=False):
@@ -6431,7 +6430,13 @@ def qualify(target, role=None, cases=None, json_path=None, fixture=False):
     for role_, harness, case in selected:
         print(f"qualify {role_} {harness} case {case}", file=sys.stderr)
         if not any(p["role"] == role_ and p["harness"] == harness for p in run.data["profiles"]):
-            facts = {"version": None if omp_problem else adapter.version(harness), "model": adapter.model(harness)}
+            try:
+                version = adapter.version(harness)
+            except (OSError, subprocess.SubprocessError):
+                if not omp_problem:
+                    raise
+                version = None
+            facts = {"version": version, "model": adapter.model(harness)}
             if role_ == "operator" and adapter_class is RealAdapter:   # what the operator's launch really selects
                 facts["effective_model"] = operator_model_selected(harness, facts["model"])
             run.profile(role_, harness, **facts)

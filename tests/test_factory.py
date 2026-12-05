@@ -11343,12 +11343,12 @@ class QualifyFrameworkTests(unittest.TestCase):
         omp = directory / "omp"
         omp.write_text(f"""#!/bin/sh
 printf '%s\\n' "$*" >> {shlex.quote(str(calls))}
+if [ "$*" = --version ]; then echo 'omp fixture'; exit 0; fi
 test "$*" = models && cat {shlex.quote(str(catalog))}
 """)
         omp.chmod(0o755)
         self.enterContext(patch.dict(os.environ, {"PATH": f"{directory}:{os.environ.get('PATH', '')}"}))
         self.enterContext(patch.object(live, "_versions", return_value={}))
-        self.enterContext(patch.object(live.RealAdapter, "version", return_value="omp fixture"))
         invoked = []
 
         def trial(case):
@@ -11363,10 +11363,15 @@ test "$*" = models && cat {shlex.quote(str(catalog))}
         default = live.harness_table()["omp"]["models"][0]
         provider, _, model = default.partition("/")
         other = "openai-codex/gpt-6-luna"
-        listing = "openrouter (1)\n│ openai/gpt-6-astra │ 100K │\nopenai-codex (1)\n│ gpt-6-luna │ 100K │\n"
+        listing = "openai-codex (1)\n│ gpt-6-luna │ 100K │\n"
         with_default = listing + f"{provider} (1)\n│ {model} │ 100K │\n"
+        with_suffix = listing + f"openrouter (1)\n│ {default} │ 100K │\n"
+        ambiguous = with_suffix + f"other-provider (1)\n│ {default} │ 100K │\n"
         scenarios = [
             ("", with_default, "pass"),
+            ("", with_suffix, "pass"),
+            ("", ambiguous, "not_run"),
+            ("", ambiguous + with_default, "pass"),
             (other, listing, "pass"),
             ("gpt-6-luna", listing, "pass"),
             (other, listing, "fail"),
@@ -11384,8 +11389,9 @@ test "$*" = models && cat {shlex.quote(str(catalog))}
                     catalog.write_text(available)
                 with patch.dict(os.environ, {"FACTORY_QA_MODEL_OMP": override}):
                     evidence, code = live.qualify("omp", "member", [2, 7])
-                self.assertEqual(evidence["profiles"][0]["model"], override or default)
-                self.assertEqual(calls.read_text().splitlines(), ["models"])
+                self.assertEqual(evidence["profiles"][0], {"role": "member", "harness": "omp",
+                                                          "model": override or default, "version": "omp fixture"})
+                self.assertEqual(calls.read_text().splitlines(), ["models", "--version"])
                 self.assertEqual(invoked, [] if outcome == "not_run" else [2, 7])
                 self.assertEqual(code, {"pass": 0, "fail": 1, "not_run": 2}[outcome])
                 self.assertEqual({row["status"] for row in evidence["rows"]}, {outcome})
