@@ -5180,9 +5180,11 @@ def exclude_sandbox_mounts(root):
     if path.is_symlink():
         raise OSError(f"{path} is a symbolic link, and Factory does not write through one")
 
-    listing = repo_git(top, "worktree", "list", "--porcelain", "-z", check=True).stdout
+    listing = repo_git(top, "worktree", "list", "--porcelain", "-z")
+    if listing.returncode:
+        raise OSError(os.fsdecode(listing.stderr).strip() or f"git worktree list exit {listing.returncode}")
     worktrees = []
-    for entry in listing.removesuffix(b"\0\0").split(b"\0\0"):
+    for entry in listing.stdout.removesuffix(b"\0\0").split(b"\0\0"):
         header, *fields = entry.split(b"\0")
         if not header.startswith(b"worktree ") or not os.path.isabs(header[9:]):
             raise OSError(f"Git's worktrees for {root} could not be read")

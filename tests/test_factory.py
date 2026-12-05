@@ -2010,7 +2010,7 @@ class SandboxExcludeTests(unittest.TestCase):
                 (owner / ".vscode").symlink_to(env.home, target_is_directory=True)
                 (other / ".bashrc").touch()
 
-                exclude = factory.exclude_sandbox_mounts(env.repo)
+                exclude = factory.exclude_sandbox_mounts(other)
                 self.assertNotIn("/.mcp.json", exclude.read_text().splitlines())
                 self.assertNotIn("/.vscode", exclude.read_text().splitlines())
                 self.assertEqual(self.status(owner), "?? .mcp.json\n?? .vscode\n")
@@ -14648,7 +14648,7 @@ class SkillTextTests(unittest.TestCase):
         leading = (factory.SKILL / "references" / "leading.md").read_text()
         line = next(line for line in leading.splitlines() if "the sandbox's mount points" in line)
         for text in ("`.git/info/exclude`", "which every worktree reads", "never stage them, and do not delete one",
-                     "placeholder visible in other worktrees", "`git add -f`"):
+                     "placeholder visible in other worktrees", "stays hidden until you stage it with `git add -f`"):
             self.assertIn(text, line)
 
     def test_bring_up_alone_starts_no_new_work(self):
