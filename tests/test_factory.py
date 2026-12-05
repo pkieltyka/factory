@@ -11385,6 +11385,7 @@ esac
             ("", ambiguous, None, "", "not_run"),
             ("", ambiguous + with_default, default, "READY", "pass"),
             (other, listing, other, "READY", "pass"),
+            (other, listing, other, "  Ready.  ", "pass"),
             ("gpt-6-luna", listing, other, "READY", "pass"),
             (other, listing, other, "READY", "fail"),
             ("", listing, None, "", "not_run"),

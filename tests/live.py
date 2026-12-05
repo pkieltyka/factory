@@ -6394,7 +6394,7 @@ def omp_model_problem(model):
             return f"omp model {resolved!r} timed out during the startup check. {hint}"
         except (OSError, subprocess.SubprocessError):
             return f"omp model {resolved!r} could not answer the startup check. {hint}"
-        if result.stdout.strip() != "READY":
+        if result.stdout.strip().removesuffix(".").casefold() != "ready":
             return f"omp model {resolved!r} did not give the expected startup reply. {hint}"
     return None
 
