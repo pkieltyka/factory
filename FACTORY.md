@@ -30,14 +30,14 @@ The team works through the ready items on its own. The owner sets direction; the
 | 2. Items | The pm | Issues with acceptance criteria; a current board. |
 | 3. Plan | An architect | A plan for the item against the specs and the code: interfaces, edge cases, tests and files. Another architect reviews it. Small fixes skip this step. |
 | 4. Build | Developers | Code and tests on the ticket branch, following the plan. |
-| 5. Review | The planning architect, then the reviewer | A plan-fit check, then a verdict on the exact head commit. After two rounds on one item the operator decides; remaining minor findings become follow-up issues. |
+| 5. Review | The planning architect, then the reviewer | A plan-fit check, then a verdict on the exact diff or commit; for a pull request, on its exact head commit. After two rounds on one item the operator decides; remaining minor findings become follow-up issues. |
 | 6. Pull request and CI | The developer who wrote it | Pushes, opens the pull request, watches CI and fixes failures. |
 | 7. Merge | The operator | Confirms the approval and green CI, squash-merges and tells the pm. |
 | 8. Next | The operator | Takes the next ready item without asking. |
 
 - **Pairing on every item.** One architect plans and another architect reviews the plan before building starts. One developer is the main writer; another follows along, reviews each commit as it lands, runs its tests and sends suggestions.
 - **The bar for a merge.** This is a tool for one owner on their own machine. Only a defect that breaks normal use, or loses, duplicates or misroutes a message, blocks a merge. Rare corner cases and hostile filesystem tricks go to the backlog as follow-up issues.
-- Choose the review level when assigning. **Low** gets a quick review of the exact change and a relevant check. **Normal** gets a full review, with fixes checked on the revised commit before approval. Keep exact-head approval for every pull request.
+- Choose the review level when assigning. **Low** gets a quick review of the exact change and a relevant check. **Normal** gets a full review, with fixes checked on the revised diff or commit before approval. Keep exact-head approval for every pull request.
 - Work that could lose data or touch security gets two separate reviews of the same exact commit. Merge only after both reviewers approve that commit and the required checks pass. Follow the skill's leading guide for separate verdicts. If only one reviewer is available, ask the owner how to staff the second.
 - Consult an architect before changing a shared interface, the brief or formation format, or the shape of SKILL.md and references/. Its plans are advice; the operator decides.
 - Independent items may be in progress at the same time, each with its own writer in its own worktree. The architects agree any shared interface first, and whichever merges second rebases onto the first. In a shared checkout only one task writes at a time.
