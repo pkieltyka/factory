@@ -37,7 +37,7 @@ mkdir -p ~/.claude/skills
 test ! -e ~/.claude/skills/factory && cp -R skill ~/.claude/skills/factory
 ```
 
-The copy needs a path that does not exist yet, and the second line does nothing when it does. Copying onto an existing folder would put `skill/` inside it and leave the old skill as the one that runs. If the folder is there, from an earlier Factory release or an earlier copy, decide that you want to replace it, move it away, and run the line again. If another tool installed it, change it with that tool.
+The copy needs a path that does not exist yet, and the second line does nothing when it does. Copying onto an existing folder would put `skill/` inside it and leave the old skill as the one that runs. If the folder is already there, decide that you want to replace it, move it away, and run the line again. If another tool installed it, change it with that tool.
 
 You can symlink the skill directory instead. After pulling an update, refresh a copied installation from the checkout. To load changed instructions for a running member, finish its current work, stop it with `factory.py down NAME`, and start it with `factory.py up NAME`.
 
