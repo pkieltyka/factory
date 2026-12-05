@@ -43,4 +43,5 @@ role = "architect"
 harness = "codex"
 model = "gpt-6.2-astra"
 thinking = "high"
+worktree = true
 notes = "Plans second. Reviews @architect's plans, or plans when @architect reviews; commits as it needs."
