@@ -6367,20 +6367,35 @@ def _source_head():
         return None
 
 
+OMP_PROBE_TIMEOUT = 30
+
+
 def omp_model_problem(model):
-    """Check omp's available-model listing before any real omp trial."""
+    """Resolve the model as Factory does and confirm the provider can answer before any real omp trial."""
     hint = "Choose a configured model and set FACTORY_QA_MODEL_OMP."
-    try:
-        with tempfile.TemporaryDirectory(prefix=QA_PREFIX) as work:
-            result = subprocess.run(["omp", "models"], cwd=work, env=qa_environ(os.environ),
-                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=True)
-    except (OSError, subprocess.SubprocessError):
-        return f"omp could not list its available models. {hint}"
     module = factory_module(ROOT / "skill" / "scripts" / "factory.py")
-    try:
-        module.resolve_listed(model, module.listed_models(result.stdout), "omp")
-    except module.Problem as error:
-        return f"{error.what}. {hint}"
+    with tempfile.TemporaryDirectory(prefix=QA_PREFIX) as work:
+        options = dict(cwd=work, env=qa_environ(os.environ), stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=OMP_PROBE_TIMEOUT, check=True)
+        try:
+            result = subprocess.run(["omp", "models"], **options)
+            resolved = module.resolve_listed(model, module.listed_models(result.stdout), "omp")
+        except (OSError, subprocess.SubprocessError):
+            return f"omp could not list its available models. {hint}"
+        except module.Problem as error:
+            return f"{error.what}. {hint}"
+
+        # The catalog can list a model even when its provider cannot serve it on this login.
+        try:
+            result = subprocess.run(["omp", "-p", "--model", resolved, "--no-session", "--no-tools", "--no-skills",
+                                     "--no-extensions", "--no-prewalk", "Reply with exactly the single word READY."],
+                                    **options)
+        except subprocess.TimeoutExpired:
+            return f"omp model {resolved!r} timed out during the startup check. {hint}"
+        except (OSError, subprocess.SubprocessError):
+            return f"omp model {resolved!r} could not answer the startup check. {hint}"
+        if result.stdout.strip() != "READY":
+            return f"omp model {resolved!r} did not give the expected startup reply. {hint}"
     return None
 
 

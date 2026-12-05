@@ -11340,11 +11340,22 @@ class QualifyFrameworkTests(unittest.TestCase):
         directory = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         calls = directory / "calls"
         catalog = directory / "catalog"
+        reply = directory / "reply"
         omp = directory / "omp"
         omp.write_text(f"""#!/bin/sh
 printf '%s\\n' "$*" >> {shlex.quote(str(calls))}
-if [ "$*" = --version ]; then echo 'omp fixture'; exit 0; fi
-test "$*" = models && cat {shlex.quote(str(catalog))}
+case "$1" in
+  --version) echo 'omp fixture' ;;
+  models) cat {shlex.quote(str(catalog))} ;;
+  -p)
+    reply=$(cat {shlex.quote(str(reply))})
+    case "$reply" in
+      error) exit 1 ;;
+      timeout) exec sleep 5 ;;
+      *) printf '%s\\n' "$reply" ;;
+    esac ;;
+  *) exit 1 ;;
+esac
 """)
         omp.chmod(0o755)
         self.enterContext(patch.dict(os.environ, {"PATH": f"{directory}:{os.environ.get('PATH', '')}"}))
@@ -11365,33 +11376,44 @@ test "$*" = models && cat {shlex.quote(str(catalog))}
         other = "openai-codex/gpt-6-luna"
         listing = "openai-codex (1)\n│ gpt-6-luna │ 100K │\n"
         with_default = listing + f"{provider} (1)\n│ {model} │ 100K │\n"
+        fallback = f"openrouter/{default}"
         with_suffix = listing + f"openrouter (1)\n│ {default} │ 100K │\n"
         ambiguous = with_suffix + f"other-provider (1)\n│ {default} │ 100K │\n"
         scenarios = [
-            ("", with_default, "pass"),
-            ("", with_suffix, "pass"),
-            ("", ambiguous, "not_run"),
-            ("", ambiguous + with_default, "pass"),
-            (other, listing, "pass"),
-            ("gpt-6-luna", listing, "pass"),
-            (other, listing, "fail"),
-            ("", listing, "not_run"),
-            ("openai-codex/missing", listing, "not_run"),
-            (other, None, "not_run"),
+            ("", with_default, default, "READY", "pass"),
+            ("", with_suffix, fallback, "READY", "pass"),
+            ("", ambiguous, None, "", "not_run"),
+            ("", ambiguous + with_default, default, "READY", "pass"),
+            (other, listing, other, "READY", "pass"),
+            ("gpt-6-luna", listing, other, "READY", "pass"),
+            (other, listing, other, "READY", "fail"),
+            ("", listing, None, "", "not_run"),
+            ("openai-codex/missing", listing, None, "", "not_run"),
+            (other, None, None, "", "not_run"),
+            ("", with_suffix, fallback, "error", "not_run"),
+            (other, listing, other, "wrong answer", "not_run"),
+            (other, listing, other, "timeout", "not_run"),
         ]
-        for override, available, outcome in scenarios:
-            with self.subTest(override=override, available=available, outcome=outcome):
+        for override, available, probed, answer, outcome in scenarios:
+            with self.subTest(override=override, available=available, answer=answer, outcome=outcome):
                 calls.unlink(missing_ok=True)
                 invoked.clear()
+                reply.write_text(answer)
                 if available is None:
                     catalog.unlink(missing_ok=True)
                 else:
                     catalog.write_text(available)
-                with patch.dict(os.environ, {"FACTORY_QA_MODEL_OMP": override}):
+                timeout = 1 if answer == "timeout" else live.OMP_PROBE_TIMEOUT
+                with (patch.dict(os.environ, {"FACTORY_QA_MODEL_OMP": override}),
+                      patch.object(live, "OMP_PROBE_TIMEOUT", timeout)):
                     evidence, code = live.qualify("omp", "member", [2, 7])
                 self.assertEqual(evidence["profiles"][0], {"role": "member", "harness": "omp",
                                                           "model": override or default, "version": "omp fixture"})
-                self.assertEqual(calls.read_text().splitlines(), ["models", "--version"])
+                commands = calls.read_text().splitlines()
+                if probed:
+                    self.assertEqual(commands.pop(1).split()[:8], [
+                        "-p", "--model", probed, "--no-session", "--no-tools", "--no-skills", "--no-extensions", "--no-prewalk"])
+                self.assertEqual(commands, ["models", "--version"])
                 self.assertEqual(invoked, [] if outcome == "not_run" else [2, 7])
                 self.assertEqual(code, {"pass": 0, "fail": 1, "not_run": 2}[outcome])
                 self.assertEqual({row["status"] for row in evidence["rows"]}, {outcome})
