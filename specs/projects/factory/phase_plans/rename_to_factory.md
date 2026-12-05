@@ -34,7 +34,22 @@ Undo #229's rename in the skill, the docs, the script's hint and the text checks
 | `notes/discussions/20261127-030000-overnight-owner-decisions.md` | 35, 37, 39, 41 | **Stays.** A dated record of decisions. |
 | `specs/projects/factory/phase_plans/bringup_no_new_work.md`, `qa1_pane_delivery.md` | 9, 22, 26; 70 | **Stays.** Plans of finished work. |
 
-In the six published files (`README.md`, `docs/README.md`, `docs/getting-started.md`, `skill/SKILL.md`, `cmd_setup.md`, `leading.md`) the change is exactly: every `factory2` becomes `factory`. That is 42 replacements, and nothing else in those files changes.
+In the six published files (`README.md`, `docs/README.md`, `docs/getting-started.md`, `skill/SKILL.md`, `cmd_setup.md`, `leading.md`) the change is exactly: every `factory2` becomes `factory`. That is 42 replacements. One more change, in `docs/getting-started.md`, is under "The install example".
+
+## The install example
+
+@reviewer on `1e9de4e`: `cp -R skill ~/.claude/skills/factory` onto a folder that already exists copies `skill` inside it. The old `SKILL.md` stays at the top, so `/factory` keeps running the old skill. With the name `factory` back, that folder exists wherever the older Factory is installed.
+
+In `docs/getting-started.md`, the example's second line gets a guard, and one paragraph follows the block:
+
+```bash
+mkdir -p ~/.claude/skills
+test ! -e ~/.claude/skills/factory && cp -R skill ~/.claude/skills/factory
+```
+
+> The copy needs a path that does not exist yet, and the second line does nothing when it does. Copying onto an existing folder would put `skill/` inside it and leave the old skill as the one that runs. If the folder is there, from an earlier Factory release or an earlier copy, decide that you want to replace it, move it away, and run the line again. If another tool installed it, change it with that tool.
+
+The text check forbids the words for the older release in these pages, so the paragraph says "an earlier Factory release". The paragraph that follows ("You can symlink the skill directory instead…") stays.
 
 ## State paths
 
@@ -51,7 +66,7 @@ On this machine today (read, not changed): `~/.nix-config/extras/skills.toml` ha
 
 - **This PR installs nothing and touches neither entry.** After it merges, the two names in the repository's text are one name, and the two installed copies are still two folders.
 - **What the owner should know before the next skills-sync.** The `[factory2]` entry follows master. After this merge it installs a folder still called `factory2` whose `SKILL.md` says `name: factory`, beside the older skill that is also `factory`. How each harness then lists the two is not established: by folder, by the `name` line, or both under one name. Owner: the owner. My recommendation is to make the pin change the next step after this merge: point `[factory]` at the release and remove `[factory2]` in one edit, or hold `[factory2]` at the commit before this merge until then.
-- **A person who follows the docs after this merge** installs to `skills/factory`. Where the older Factory is installed at that path, that replaces it. That is the release, and it is the owner's step.
+- **A person who follows the docs after this merge** installs to `skills/factory`. Where the older Factory is already at that path, the documented copy now does nothing, and the docs say why and what to decide: see "The install example". Nothing in this PR replaces an installed skill.
 - **The hint in `factory.py`** ("Run `/factory setup`") was changed in #229 because `/factory` then ran the older skill. Until the pin changes, that is true again on this machine. It is right for everyone who installs from the docs.
 
 ## The QA runner
@@ -89,7 +104,35 @@ All in `tests/test_factory.py`. Line numbers are at `338d99c`; the lint PR may m
 
 5. `test_commands_named_in_the_text_exist` (14779): `invocation == "/factory"`.
 
-No test is added. Item 4 is the guard against a `factory2` left behind or put back: it reads `README.md`, `docs/*.md` and every `.md` and `.toml` under `skill/`. `InstalledCopyTests` reads the name from `SKILL.md` and needs no change. No row of `tests/qa.toml` names a changed test, and no row is added: this is not a QA finding.
+6. A new test in `SkillTextTests`, which pins the two documented lines and then runs them with a scratch `HOME`, so no real install is touched:
+
+```python
+    def test_the_install_example_never_copies_into_an_existing_skill(self):
+        """@reviewer on #228: cp -R onto an existing folder puts skill/ inside it, and the old skill keeps running. The
+        documented lines are pinned, then run with a scratch HOME."""
+        root = factory.SKILL.parent
+        page = (root / "docs" / "getting-started.md").read_text()
+        first = "mkdir -p ~/.claude/skills\n"
+        block = page.split("```bash\n" + first, 1)[1].split("```", 1)[0]
+        self.assertEqual(block, "test ! -e ~/.claude/skills/factory && cp -R skill ~/.claude/skills/factory\n")
+        self.assertIn("leave the old skill as the one that runs", page)
+        self.assertIn("decide that you want to replace it", page)
+        home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        installed = home / ".claude/skills/factory"
+
+        def run():
+            return subprocess.run(["sh", "-c", first + block], cwd=root, capture_output=True, text=True,
+                                  env={"HOME": str(home), "PATH": os.environ["PATH"]}).returncode
+
+        self.assertEqual(run(), 0)
+        self.assertIn("name: factory\n", (installed / "SKILL.md").read_text())
+        (installed / "SKILL.md").write_text("an older skill\n")
+        self.assertNotEqual(run(), 0)
+        self.assertEqual((installed / "SKILL.md").read_text(), "an older skill\n")
+        self.assertFalse((installed / "skill").exists())
+```
+
+Item 4 is the guard against a `factory2` left behind or put back: it reads `README.md`, `docs/*.md` and every `.md` and `.toml` under `skill/`. `InstalledCopyTests` reads the name from `SKILL.md` and needs no change. No row of `tests/qa.toml` names a changed test, and no row is added: this is not a QA finding.
 
 ## Rejected
 
@@ -102,10 +145,10 @@ No test is added. Item 4 is the guard against a `factory2` left behind or put ba
 ## Steps
 
 1. Create the branch from master after the lint PR and cherry-pick this plan.
-2. Make the five test edits. `python3 tests/test_factory.py SkillTextTests ConfigTests` fails on the name, the hint and the pages.
-3. Replace `factory2` with `factory` in the six published files. Make the two edits in `factory.py`. The tests pass.
+2. Make the five test edits and add the new test. `python3 tests/test_factory.py SkillTextTests ConfigTests` fails on the name, the hint and the pages.
+3. Replace `factory2` with `factory` in the six published files. Make the two edits in `factory.py`. Change the install example as "The install example" says. The tests pass.
 4. Add the sentence to `release-candidate.md`.
-5. `git grep -n -i factory2` now finds only the "Stays" rows of the table, the guard in items 2 and 4, and this plan.
+5. `git grep -n -i factory2` now finds only the "Stays" rows of the table, the guards in test items 2 and 4, and this plan.
 6. Run `python3 tests/test_factory.py`, `FACTORY_TEST_HC=real python3 tests/test_factory.py` and `python3 tests/qa.py run --fake`. The fake gate passes its 39 rows.
 7. `git diff --stat` against the base names this plan and nine files: the six published files, `skill/scripts/factory.py`, `tests/test_factory.py` and `docs/qualification/release-candidate.md`. `tests/live.py`, `tests/qa.py`, `tests/replay.py`, `tests/e2e.py` and `tests/qa.toml` are not in it.
 
@@ -114,8 +157,8 @@ No test is added. Item 4 is the guard against a `factory2` left behind or put ba
 I applied steps 2 and 3 to a scratch clone at `338d99c`:
 
 - 42 replacements in the six published files: 2, 11, 23, 4, 1 and 1.
-- `SkillTextTests`, `ConfigTests` and `InstalledCopyTests`: 42 tests pass.
-- The full fake-`hc` unit suite: 814 tests pass, 29 skipped.
+- `SkillTextTests`, `ConfigTests` and `InstalledCopyTests`, with the install example and its test added: 43 tests pass. The new test fails on the unguarded line and passes on the guarded one.
+- The full fake-`hc` unit suite, before the install example was added: 814 tests pass, 29 skipped. The install example changes one docs page and adds one test, which is in the 43 above.
 - After the edits, `git grep -i factory2` outside `notes/` and `specs/` finds only `release-candidate.md` (4), `tests/live.py` (2), the scan test's folder and the two guards.
 - `RUNNER_FILES` in `tests/qa.py` is `qa.toml`, `qa.py`, `replay.py`, `live.py` and `e2e.py`.
 - The older Factory's state layout, from `origin/v1`'s `factory.py`, and this team's own state folder, which holds both layouts side by side.
