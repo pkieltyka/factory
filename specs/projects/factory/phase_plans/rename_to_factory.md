@@ -76,7 +76,7 @@ The issue allows removing the `factory2` handling "only if safe `factory` covera
 - `live.installed_factory_skills` is the one source for Codex's per-path `skills_off` and for the after-the-fact check that fails a run which used an installed copy. It finds folders named `factory` or `factory2` (@lead-dev confirmed the one source).
 - The owner's machine still has `skills/factory2` in every harness, and will until the pin changes. Dropping the name would leave those copies unseen, against the owner's rule that no QA run may use an installed copy.
 - The comment there, "v1, and v2 installed beside it until the tag (the owner)", is still true.
-- `tests/live.py` is one of `qa.py`'s `RUNNER_FILES`. A change to it makes every saved real run judge as `not_run`. Leaving it alone keeps the #202 result and the committed baseline judgeable.
+- `tests/live.py` is one of `qa.py`'s `RUNNER_FILES`, but that is not a reason here. `qa.py judge` already gives `not_run` for the saved real runs, because `qa.toml` changed after them (#295, #306), and #308 changes `live.py` itself (@lead-dev-2). `compare` and the committed result files are not affected either way.
 
 Follow-up for @pm, not for this PR: after the owner has removed the `factory2` installs, drop `"factory2"` from `INSTALLED_NAMES`, its docstring and the scan test's folder.
 
@@ -160,7 +160,6 @@ I applied steps 2 and 3 to a scratch clone at `338d99c`:
 - `SkillTextTests`, `ConfigTests` and `InstalledCopyTests`, with the install example and its test added: 43 tests pass. The new test fails on the unguarded line and passes on the guarded one.
 - The full fake-`hc` unit suite, before the install example was added: 814 tests pass, 29 skipped. The install example changes one docs page and adds one test, which is in the 43 above.
 - After the edits, `git grep -i factory2` outside `notes/` and `specs/` finds only `release-candidate.md` (4), `tests/live.py` (2), the scan test's folder and the two guards.
-- `RUNNER_FILES` in `tests/qa.py` is `qa.toml`, `qa.py`, `replay.py`, `live.py` and `e2e.py`.
 - The older Factory's state layout, from `origin/v1`'s `factory.py`, and this team's own state folder, which holds both layouts side by side.
 
 ## Risks and open points
