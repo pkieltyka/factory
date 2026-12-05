@@ -38,7 +38,7 @@ In the six published files (`README.md`, `docs/README.md`, `docs/getting-started
 
 ## The install example
 
-@reviewer on `1e9de4e`: `cp -R skill ~/.claude/skills/factory` onto a folder that already exists copies `skill` inside it. The old `SKILL.md` stays at the top, so `/factory` keeps running the old skill. With the name `factory` back, that folder exists wherever the older Factory is installed.
+@reviewer on `1e9de4e`: `cp -R skill ~/.claude/skills/factory` onto a folder that already exists copies `skill` inside it. The old `SKILL.md` stays at the top, so `/factory` keeps running the old skill. The same happens when a copied install is refreshed.
 
 In `docs/getting-started.md`, the example's second line gets a guard, and one paragraph follows the block:
 
@@ -47,9 +47,9 @@ mkdir -p ~/.claude/skills
 test ! -e ~/.claude/skills/factory && cp -R skill ~/.claude/skills/factory
 ```
 
-> The copy needs a path that does not exist yet, and the second line does nothing when it does. Copying onto an existing folder would put `skill/` inside it and leave the old skill as the one that runs. If the folder is there, from an earlier Factory release or an earlier copy, decide that you want to replace it, move it away, and run the line again. If another tool installed it, change it with that tool.
+> The copy needs a path that does not exist yet, and the second line does nothing when it does. Copying onto an existing folder would put `skill/` inside it and leave the old skill as the one that runs. If the folder is already there, decide that you want to replace it, move it away, and run the line again. If another tool installed it, change it with that tool.
 
-The text check forbids the words for the older release in these pages, so the paragraph says "an earlier Factory release". The paragraph that follows ("You can symlink the skill directory instead…") stays.
+The paragraph names no release: the owner decided (2026-12-05) that the older release needs no caveats, and the guard is right for any existing folder. The paragraph that follows ("You can symlink the skill directory instead…") stays.
 
 ## State paths
 
