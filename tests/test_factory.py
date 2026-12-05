@@ -5135,6 +5135,50 @@ class IntegratedTeamTests(TeamCase):
         self.assertEqual(code, 0, out + err)
         self.assertNotIn("still running", err)
 
+    def test_a_long_brief_starts_an_omp_member_s_turn(self):
+        """#316: omp's paste menu takes the Enter after a paste of 100 lines or more, so a brief stayed unsent until a
+        person pressed Enter. The fake omp holds such a paste unless its --config turns the menu off; with Factory's
+        overlay the brief starts a turn, and with the menu on (the control) it stays unsent, as omp's did."""
+        bin_, py = self.directory / "bin", shlex.quote(sys.executable)
+        agent = pathlib.Path(__file__).resolve().with_name("fake_agent.py")
+        (bin_ / "omp-models").write_text(FAKE_OMP)
+        log = self.directory / "omp.log"
+        (bin_ / "omp").write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            if [ "$1" = models ]; then exec {py} {shlex.quote(str(bin_ / "omp-models"))} "$@"; fi
+            menu=100 previous=
+            for arg in "$@"; do
+                if [ "$previous" = --config ] && grep -q '^  largeMenuThreshold: 0$' "$arg"; then menu=; fi
+                previous=$arg
+            done
+            FAKE_APP=omp FAKE_PASTE_MENU=$menu FAKE_LOG={shlex.quote(str(log))} exec {py} {shlex.quote(str(agent))} reports
+            """))
+        (bin_ / "omp").chmod(0o755)
+        self.env.write_brief(formation({"pm": {"harness": "omp", "model": "z-ai/glm-5.3", "thinking": "low"}}))
+        with (self.root / "FACTORY.md").open("a") as stream:
+            stream.writelines(f"Note {n}: this line only makes the brief long; it asks for nothing.\n" for n in range(120))
+        menu_on = self.directory / "menu-on.yml"
+        menu_on.write_text("paste:\n  largeMenuThreshold: 100\n")
+        for overlay, started in ((factory.OMP_CONFIG, True), (menu_on, False)):
+            with (self.subTest(overlay=overlay.name), patch.object(factory, "OMP_CONFIG", overlay),
+                  patch.dict(os.environ, {"FAKE_MODELS": MODELS})):
+                log.unlink(missing_ok=True)
+                code, out, err = self.cmd("up", "pm")
+                self.assertEqual(code, 0, out + err)
+                _, box = self.log.read_box()
+                brief = max((m for m in box.msgs.values() if m["kind"] == "brief" and m["to"] == ["pm"]),
+                            key=lambda m: m["id"])
+                brief = next({**brief, **r} for r in self.log.read()[0] if r.get("id") == brief["id"] and "text" in r)
+                self.assertGreaterEqual(len(factory.pane_message(brief, "pm").splitlines()), 100)
+                outcome = box.outcome(brief["id"], "pm")
+                self.assertEqual((outcome["o"], outcome.get("started")), ("delivered", started))
+                typed = [json.loads(line)["text"] for line in log.read_text().splitlines()] if log.exists() else []
+                self.assertEqual(any(brief["text"] in text for text in typed), started)
+                self.assertFalse([m for m in box.msgs.values() if (m.get("meta") or {}).get("what") == "unstarted"
+                                  and (m.get("meta") or {}).get("id") == brief["id"] and started])
+                code, out, err = self.cmd("down", "pm")
+                self.assertEqual(code, 0, out + err)
+
     def test_a_team_runs_end_to_end(self):
         code, out, err = self.cmd("check", "lead-dev", "reviewer")
         self.assertEqual(code, 0, out + err)
@@ -10384,6 +10428,19 @@ class SessionTests(unittest.TestCase):
         argv, _ = factory.launch_argv(full, pathlib.Path("/p.md"), again)
         self.assertEqual(argv[argv.index("--continue") - 1:argv.index("--continue") + 1],
                          [f"--session-dir={folder}", "--continue"])
+
+    def test_omp_member_starts_with_the_paste_menu_off(self):
+        """#316: omp's paste menu took the Enter after a paste of 100 lines or more, so a brief stayed unsent. omp
+        members start with the shipped overlay that turns it off; pi gets no --config."""
+        m = {"name": "omp-dev", "harness": "omp", "model": "openai-codex/gpt-6-astra", "role": "lead-dev",
+             "thinking": "high", "permissions": "full", "args": [], "dir": "/w", "inbox_dir": "/s"}
+        argv, _ = factory.launch_argv(m, pathlib.Path("/p.md"), None)
+        self.assertEqual(argv[argv.index("--config") + 1], str(factory.OMP_CONFIG))
+        self.assertEqual(factory.OMP_CONFIG, factory.SKILL / "omp-member.yml")
+        lines = [line for line in factory.OMP_CONFIG.read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(lines, ["paste:", "  largeMenuThreshold: 0"])     # nested: omp ignores a dotted key
+        pi, _ = factory.launch_argv({**m, "harness": "pi", "model": "z-ai/glm-5.3"}, pathlib.Path("/p.md"), None)
+        self.assertNotIn("--config", pi)
 
     def test_launch_arguments_stay_separate_items(self):
         prompt = pathlib.Path("/tmp/state dir/it's.md")
