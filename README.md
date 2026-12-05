@@ -1,7 +1,5 @@
 # Factory
 
-> **This checkout is Factory for herdr-core.** Until v2 ships, install the current release from the [`v1` branch](https://github.com/pkieltyka/factory/tree/v1) (tag `v1.0.0`).
-
 ## What's new in v2
 
 Factory runs a team of coding agents in [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) and shows it in [rodeo](https://github.com/lukeed/rodeo). You set the direction. The operator assigns work, coordinates review and integrates approved changes. Members run in their own native harnesses and panes.

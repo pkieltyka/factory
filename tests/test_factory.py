@@ -14782,12 +14782,8 @@ class SkillTextTests(unittest.TestCase):
             r"\bherdr\b(?!-(?:core|app)\b)|\bHERDR_\w+|(?<!\w)(?:factory\.py|/factory)\s+(?:wait|prompt|continue)\b"
             r"|(?<!\w)--(?:seen|restart|no-brief)\b|\bv1\b"
             r"|factory2", re.IGNORECASE)
-        banner = ("> **This checkout is Factory for herdr-core.** Until v2 ships, install the current release from "
-                  "the [`v1` branch](https://github.com/pkieltyka/factory/tree/v1) (tag `v1.0.0`).")
         for page in self.pages():
             for number, line in enumerate(page.read_text().splitlines(), 1):
-                if page == factory.SKILL.parent / "README.md" and line == banner:
-                    continue
                 prose = re.sub(r"https?://[^\s)>`]+", "", line)
                 prose = prose.replace("git status --porcelain=v1", "git status")  # Git's status format
                 self.assertIsNone(removed.search(prose), f"{page}:{number}: {line}")
