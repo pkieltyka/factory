@@ -11412,6 +11412,36 @@ class QualifyFrameworkTests(unittest.TestCase):
             brief = (team.work / "FACTORY.md").read_text()
             self.assertIn(f"Factory's only command for this team is python3 {team.script}.", brief)
 
+    def test_a_long_brief_workspace_adds_its_filler_lines(self):
+        """#316: brief_lines makes the scratch FACTORY.md, and so every member's brief, that many lines longer."""
+        import live
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        def workspace(name, lines):
+            (folder / name).mkdir()
+            team = types.SimpleNamespace(dir=folder / name, script="/s/factory.py", operator_harness="codex",
+                                         members={}, real=False, brief_lines=lines)
+            return live.QATeam._qualification_workspace(team, None)
+        plain, long = workspace("plain", 0), workspace("long", 120)
+        extra = (long / "FACTORY.md").read_text().splitlines()[len((plain / "FACTORY.md").read_text().splitlines()):]
+        self.assertEqual(len(extra), 120)
+        self.assertEqual(extra[0], "Note 1: this line only makes the brief long; it asks for nothing.")
+
+    @real_only
+    def test_case_7_saves_both_briefs_started(self):
+        """#316: a fixture run of case 7's suffix and multiline trial records the startup brief and the brief sent
+        again, each delivered, started and 100 lines or more, on the member's terminal."""
+        import live
+        run = live.Qualification("fixture")
+        live._case_7_main(run, "member", "codex", live.FixtureAdapter)
+        row = next(r for r in run.data["rows"] if r["subcase"] == "multiline")
+        self.assertEqual(row["status"], "pass", row)
+        briefs = row["proof"]["briefs"]
+        for which in ("initial", "resent"):
+            self.assertEqual((briefs[which]["o"], briefs[which]["started"], briefs[which]["term"]),
+                             ("delivered", True, briefs["member_term"]))
+            self.assertGreaterEqual(briefs[which]["lines"], 100)
+        self.assertGreater(briefs["resent"]["id"], briefs["initial"]["id"])
+
     def test_installed_factory_skills_are_found_by_a_scan(self):
         """Every skills/factory under a dot-directory, by path and resolved folder; a symlinked install resolves to
         its target, and repositories, caches and other skills are left alone."""
@@ -13409,6 +13439,30 @@ class QaGateTests(unittest.TestCase):
                        "status": status, "proof": proof, "reason": "saved"}
                 self.assertEqual(qa.judge_live_row(check, row, live)[0], expected)
 
+    def test_long_messages_start_is_judged_from_both_briefs(self):
+        """#316, QA-089: the startup brief and the brief sent again each started a turn on the member's terminal,
+        both 100 lines or more, and the long message's markers came in order. A brief held unsent fails; a field the
+        driver could not read is not_run."""
+        check = _qa_check(id="QA-1", by="live", case=7, subcase="multiline", fact="long-messages-start",
+                          role="member", harnesses=["omp"])
+        brief = {"id": 1, "lines": 120, "o": "delivered", "started": True, "turn": 0, "term": "t2"}
+        proof = {"order": [0, 1, 2], "briefs": {"initial": brief, "resent": {**brief, "id": 4}, "resend_exit": 0,
+                                                "member_term": "t2"}}
+
+        def with_brief(which, **changes):
+            return {**proof, "briefs": {**proof["briefs"], which: {**proof["briefs"][which], **changes}}}
+        cases = [(proof, "pass"), (with_brief("initial", started=False), "fail"),
+                 (with_brief("resent", started=False), "fail"), (with_brief("initial", lines=40), "fail"),
+                 (with_brief("resent", term="t9"), "fail"), (with_brief("resent", id=1), "fail"),
+                 ({**proof, "order": []}, "fail"), ({"order": [0, 1, 2]}, "not_run"),
+                 (with_brief("resent", started=None), "not_run"),
+                 ({**proof, "briefs": {**proof["briefs"], "resent": None}}, "not_run")]
+        for saved_proof, expected in cases:
+            with self.subTest(proof=saved_proof):
+                row = {"case": 7, "subcase": "multiline", "role": "member", "harness": "omp", "status": "pass",
+                       "proof": saved_proof, "reason": None}
+                self.assertEqual(qa.judge_live_row(check, row, live)[0], expected)
+
     def test_judge_current_rejudges_with_todays_files_and_writes_nothing_of_the_run(self):
         check = _qa_check(id="QA-001", by="unit", test="A.t")
         with tempfile.TemporaryDirectory() as directory:
@@ -15263,7 +15317,8 @@ class LiveFlags(unittest.TestCase):
         "codex": (["--help"], ["--model", "--config", "--cd", "--approve-for-me", "--add-dir",
                                "--dangerously-bypass-approvals-and-sandbox", "resume"]),
         "pi": (["--help"], ["--model", "--thinking", "--append-system-prompt", "--name", "--session", "--list-models"]),
-        "omp": (["--help"], ["--model", "--thinking", "--append-system-prompt", "--resume", "--approval-mode"]),
+        "omp": (["--help"], ["--model", "--thinking", "--append-system-prompt", "--resume", "--approval-mode",
+                             "--config"]),
         "opencode": (["--help"], ["--standalone", "--session", "--auto", "models"]),
         "agy": (["--help"], ["--model", "--mode", "accept-edits", "--settings", "--conversation", "models"]),
     }
