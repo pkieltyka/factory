@@ -4,7 +4,7 @@ Found in qa3. The issue's "Done when" list is the acceptance criteria. Scope fro
 
 Base: master `0d4eca9`. Branch: `peter/306-sandbox-exclude`.
 
-Revised after the plan check of `e18cfbd` (@reviewer, @lead-dev) and @operator's decisions on it. What changed is under "Changes from e18cfbd".
+Revised twice after plan checks (@reviewer, @lead-dev) and @operator's decisions on them. What changed is under "Changes from e18cfbd" and "Changes from b99c69f".
 
 ## Decision
 
@@ -15,10 +15,11 @@ Revised after the plan check of `e18cfbd` (@reviewer, @lead-dev) and @operator's
 - **An entry is one unit.** An entry is the line `/name`, and for a file's name a second line `!/name/` right after it. The second line keeps a real directory of that name visible: without it, `/.vscode` would hide every new untracked file inside a project's tracked `.vscode/`. (`.claude/.cc-writes/` is a directory and has the one line.) An entry whose first line is in the file is done, and Factory never adds to it again.
 - **Factory never undoes a rule the owner wrote.**
   - If the file already has `/name`, `name`, `!/name` or `!name`, the owner has settled that name and Factory writes neither line.
-  - Factory writes `!/name/` only when Git does not ignore a directory of that name today. It asks Git, with `git check-ignore --no-index` on a path inside such a directory. So a directory the owner ignores stays ignored, whether the rule is in `info/exclude`, in a `.gitignore` or in the owner's global ignore file.
+  - Factory writes `!/name/` only when Git does not already ignore a directory of that name. It asks Git, with `git check-ignore --no-index` on a path inside such a directory. The question is asked in an empty work tree, so the answer comes from `info/exclude` and the owner's global ignore file and never depends on what the checkout holds (a symlink or a submodule at that path makes Git refuse the question there). A `.gitignore` outranks `info/exclude`, so our line cannot undo a rule in one.
   - The lines are always appended in the order `/name`, `!/name/`. An owner's earlier `!/name/` therefore still holds after the append.
 - **Append only.** Factory adds what is missing and never changes or removes a byte already in the file. A rerun finds nothing missing, only reads the file and writes nothing. A longer list in a later Factory version is appended with no second marker.
-- **A symlinked `info/exclude` is refused.** It may point at a tracked file such as `.gitignore`. Factory warns and leaves the link and its target alone.
+- **The project's own files are left alone.** If the team's checkout has a symlink or a file with content at one of these paths, it is not a mount point, and Factory writes no line for that name. A mount point is an empty file outside the sandbox and a character device inside it. A directory does not make Factory skip the name: see "Why a directory is not skipped".
+- **A symlinked `info/exclude` is refused.** It may point at a tracked file such as `.gitignore`. The check comes before anything is read, so Factory warns on every `up`, also when the link's target already has every line, and leaves the link and its target alone.
 - **Never stops `up`.** No Git, a checkout in no repository, or a bare repository: nothing happens and nothing is printed. A file that cannot be written: one warning on stderr, and `up` carries on.
 - **Two `up` runs at once** (two `hc` cores, or two checkouts of one repository): the write holds an exclusive `flock` on the exclude file and reads it again under the lock, so the second run finds the block and writes nothing.
 - **Always, not only with Claude members.** The operator's own Claude Code session makes the same files.
@@ -30,7 +31,15 @@ Revised after the plan check of `e18cfbd` (@reviewer, @lead-dev) and @operator's
 1. **The owner's rule is often not in `info/exclude`.** Many people ignore `.idea/` and `.vscode/` in their global ignore file. I reproduced it: with `.idea/` in the global file, the pair `/.idea`, `!/.idea/` in `info/exclude` makes an ignored `.idea/workspace.xml` show as untracked, because `info/exclude` outranks the global file. A check of the lines in `info/exclude` cannot see this. Asking Git covers every source and every pattern shape (`.vscode/*`, `*`).
 2. **Skipping both lines leaves the mount point visible.** An owner's `/.vscode/` or `!/.vscode/` matches directories only, so the empty file `.vscode` still shows as untracked in those repositories, and the issue's first criterion is not met there. This plan still writes `/.vscode` in both cases. With an existing `/.vscode/` it writes no `!/.vscode/`, so the directory stays ignored. With an existing `!/.vscode/` it writes the pair after it, so the directory stays visible.
 
-Fallback, if @operator prefers the literal rule: drop the `check-ignore` call and the `stdin` parameter, and skip an entry when any of `/name`, `name`, `/name/`, `name/` or their `!` forms is in the file. The global-ignore case then stays open.
+@operator accepted this version of rule 3.
+
+### Why a directory is not skipped
+
+@operator's rule for the third round: if an entry's path already exists in the checkout as a symlink, or anything other than a placeholder, skip the entry. The plan follows it for a symlink and for a file with content, and for anything else that is not a file or a directory. It does not skip a real directory, and this needs @operator's word.
+
+The reason is a common setup. The owner works in the main checkout with an editor, so the main checkout has a real `.vscode/` or `.idea/` that is untracked and ignored by the owner's global file. A worktree member's checkout has no such directory, so the sandbox makes the empty file `.vscode` there. If the name were skipped because the main checkout has the directory, that file would show as untracked in every member worktree. The directory needs no skip to stay as it is: `/name` is followed by `!/name/` when the directory is visible today, and is left alone when the owner already ignores it.
+
+Fallback, if @operator prefers the literal rule: add `stat.S_ISDIR(info.st_mode)` to what `own` treats as the project's own. The editor case above then stays open.
 
 ## The change
 
@@ -63,9 +72,10 @@ def exclude_sandbox_mounts(root):
     """Hide Claude Code's sandbox mount points from git status: append what is missing to the repository's shared
     info/exclude, which every worktree reads, under one marker line. Each name gets "/name", at the top of a checkout
     and in the team's directory when that is below the top. A file's name also gets "!/name/", which keeps a real
-    directory of that name visible, unless Git already ignores such a directory. Nothing in the file is changed or
-    repeated, and a name the owner's own line already settles is left alone. -> the file when this call wrote to it,
-    None when nothing was missing or root is in no work tree. Raises OSError when the file cannot be written."""
+    directory of that name visible, unless info/exclude or the owner's global ignore file already hides such a
+    directory. A name is left out when the checkout has a symlink or a file with content there, or when the owner's
+    own line already settles it. Nothing in the file is changed or repeated. -> the file when this call wrote to it,
+    None when nothing was missing or root is in no work tree. Raises OSError when the file cannot be used."""
     try:
         found = repo_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel",
                          "--show-prefix")
@@ -78,11 +88,25 @@ def exclude_sandbox_mounts(root):
         raise OSError(f"Git's paths for {root} could not be read")
     common, top, prefix = parts[:3]
     path = pathlib.Path(common, "info", "exclude")
+    if path.is_symlink():                            # it may point at a tracked file, such as .gitignore
+        raise OSError(f"{path} is a symbolic link, and Factory does not write through one")
+
+    def own(name):
+        """Whether the checkout has something of the project's own there. An empty file or a device is a mount point,
+        and a directory is kept visible by the second line."""
+        try:
+            info = os.lstat(os.path.join(top, name))
+        except OSError:
+            return False
+        return not (stat.S_ISDIR(info.st_mode) or stat.S_ISCHR(info.st_mode)
+                    or stat.S_ISREG(info.st_mode) and not info.st_size)
+
     entries = []                                     # (the line, a path inside a directory of that name)
     for base in dict.fromkeys(("", prefix)):         # worktree members start at the top, the others in the team's directory
         for name in SANDBOX_MOUNTS:
-            line = os.fsencode("/" + re.sub(r"([\\*?\[])", r"\\\1", base) + name)
-            entries.append((line, None if name.endswith("/") else base + name + "/factory-probe"))
+            if not own(base + name):
+                line = os.fsencode("/" + re.sub(r"([\\*?\[])", r"\\\1", base) + name)
+                entries.append((line, None if name.endswith("/") else base + name + "/factory-probe"))
 
     def missing(text):
         have = set(text.splitlines())                # an entry is settled by its own line or the owner's "!" of it
@@ -96,13 +120,12 @@ def exclude_sandbox_mounts(root):
         path.parent.mkdir(exist_ok=True)
     if not todo:
         return None                                  # the usual rerun: read only, so a read-only .git is fine
-    if path.is_symlink():                            # it may point at a tracked file, such as .gitignore
-        raise OSError(f"{path} is a symbolic link, and Factory does not write through one")
-    probes = [os.fsencode(probe) for _, probe in todo if probe]
-    asked = repo_git(top, "check-ignore", "--no-index", "-z", "--stdin", stdin=b"".join(p + b"\0" for p in probes))
+    with tempfile.TemporaryDirectory() as empty:     # an empty work tree: the answer never depends on the checkout's files
+        asked = repo_git(empty, "--git-dir", common, "--work-tree", empty, "check-ignore", "--no-index", "-z", "--stdin",
+                         stdin=b"".join(os.fsencode(probe) + b"\0" for _, probe in todo if probe))
     if asked.returncode not in (0, 1):
         raise OSError(os.fsdecode(asked.stderr).strip() or f"git check-ignore exit {asked.returncode}")
-    ignored = set(os.fsdecode(asked.stdout).split("\0"))  # directories the owner's rules already hide
+    ignored = set(os.fsdecode(asked.stdout).split("\0"))  # directories info/exclude or the global ignore file hides
     with open(path, "a+b") as file:
         fcntl.flock(file, fcntl.LOCK_EX)             # two ups at once, in two hc cores, still write one block
         file.seek(0)
@@ -117,7 +140,7 @@ def exclude_sandbox_mounts(root):
     return path
 ```
 
-`fcntl`, `os`, `pathlib` and `re` are already imported.
+`fcntl`, `os`, `pathlib`, `re`, `stat` and `tempfile` are already imported.
 
 ### 3. `_up`, just before `unsaved = _settle_current_launches(cfg, state, hc, team, log)`
 
@@ -165,7 +188,8 @@ In a new class `SandboxExcludeTests`, after `WorktreeTests`, calling `factory.ex
   - the home's `.config/git/ignore` has `.idea/` and the checkout an untracked `.idea/workspace.xml`: after the call it is still hidden, and the file has `/.idea` and no `!/.idea/`;
   - the file has `!/.mcp.json` and `.bashrc`: after the call it has no `/.mcp.json`, no `/.bashrc` and no `!/.bashrc/`.
 - `test_missing_entries_join_the_block_and_owner_edits_stay`. After a first call, rewrite the file without `/.zshrc` and `!/.zshrc/`, without `!/.vscode/`, and with a line of the owner's at the end. The call returns the path; the marker is there once; `/.zshrc` and `!/.zshrc/` are the last two lines; `!/.vscode/` is not added again; every earlier byte is kept; a second call returns `None`.
-- `test_a_symlinked_exclude_is_left_alone`. `.gitignore` holds `b"factory.toml\n"` and `.git/info/exclude` is a symlink to it. The call raises `OSError`; `.gitignore` has the same bytes; the exclude path is still a symlink.
+- `test_a_symlinked_exclude_is_left_alone`, two sub-tests. (1) `.gitignore` holds `b"factory.toml\n"` and `.git/info/exclude` is a symlink to it: the call raises `OSError`, `.gitignore` has the same bytes, and the exclude path is still a symlink. (2) After a first call on a normal repository, move the exclude file aside and link to it, so the target already has every line: the call still raises `OSError` and the target's bytes are unchanged.
+- `test_the_projects_own_symlinks_and_files_stay_visible`. The checkout has `.vscode` as a symlink to a directory outside the repository, `.claude` as a symlink to a directory that holds `commands/`, `.mcp.json` with content, and an empty `.bashrc`. The call returns the path, so neither link stopped it. `git status` shows `.vscode`, `.claude` and `.mcp.json` and does not show `.bashrc`. The file has `/.bashrc` and has neither `/.vscode` nor `/.mcp.json`. Remove the `.vscode` link: the next call appends `/.vscode` and `!/.vscode/` with no second marker.
 - `test_no_repository_and_no_git_do_nothing`. A plain directory returns `None` and gains no file. With `PATH` patched to an empty directory the call returns `None`.
 
 In `SkillTextTests`:
@@ -192,12 +216,20 @@ QA-084 is unused: the highest ID is QA-083. It is a unit row and it gates.
 - **Owner rules** (@reviewer 3, @lead-dev's reverse order, @operator 3): entries are units, the owner's exact line settles a name, and `!/name/` is written only when Git does not already ignore that directory. See "Why Factory asks Git".
 - `sandbox_exclude_lines()` is gone: the lines now depend on the repository, so they are built inside `exclude_sandbox_mounts`.
 
+## Changes from b99c69f
+
+- **A symlinked entry or parent no longer stops the update** (@lead-dev, @reviewer, @operator 1). Git is asked in an empty work tree, so no path in the checkout can make the question fail. This replaces "probe each path on its own": one call, and nothing to skip.
+- **The `info/exclude` symlink check is first** (@operator 2), before the file is read, so it always warns.
+- **The project's own symlink or file is not an entry** (@reviewer, @operator 3). A directory is still an entry: see "Why a directory is not skipped".
+
 ## Rejected
 
 - **Excluding all of `.claude/`.** It would hide a project's own untracked `.claude` files.
 - **Unanchored names.** They would match in every subdirectory and hide a nested project's files.
 - **`/name` alone, with no `!/name/`.** New files in a project's tracked `.vscode/` or `.claude/commands/` would be hidden and `git add` would refuse them.
 - **`!/name/` always.** It shows directories the owner ignores, as above.
+- **Asking Git in the checkout, one path at a time.** A symlink or a submodule at the path makes `check-ignore` exit 128 there. One call per path is up to 46 Git processes on the first `up`, and a failed one would still leave that name's second line undecided. The empty work tree needs one call and cannot fail on the checkout's files.
+- **Skipping a name whose path is a real directory.** See "Why a directory is not skipped".
 - **Our block first in the file, owner lines after it** (@lead-dev). It needs a rewrite of the owner's file, and it does not help with the global ignore file.
 - **A begin and an end marker, with the block replaced on each run.** It rewrites the owner's file and needs a rule for a block whose end marker is gone.
 - **A temp file and `os.replace`.** It needs to create files in `.git/info`, which a sandbox may forbid while it allows the append.
@@ -218,7 +250,7 @@ QA-084 is unused: the highest ID is QA-083. It is a unit row and it gates.
 
 I applied sections 1, 2 and 3 to a scratch clone at `5db8dfe` (master `0d4eca9` plus my plan commits) and ran, with Git 2.56.1:
 
-- The full fake-`hc` unit suite with the two `TeamCommandTests` tests of section 6 added, the home patched as that section says: 805 tests ran and 29 were skipped. The 803 existing tests passed with no change, the new stdout line included. One of my two new tests failed on a helper my test still called after I removed it from the function; with the test corrected, both pass (run alone, not in a second full run).
+- The full fake-`hc` unit suite on the final function, with the two `TeamCommandTests` tests of section 6 added and the home patched as that section says: 805 tests pass, 29 skipped. The 803 existing tests needed no change, the new stdout line included.
 - A script against real repositories, with the home pointed at an empty directory:
   - the first call writes 1 marker and 47 lines after an existing line with no final newline, and a rerun leaves bytes and mtime unchanged;
   - a linked worktree is covered by the one write; a tracked `.vscode/settings.json` shows as modified and a new file beside it as untracked; a real `.claude/commands/` stays visible;
@@ -228,7 +260,10 @@ I applied sections 1, 2 and 3 to a scratch clone at `5db8dfe` (master `0d4eca9` 
   - an owner's `!/.mcp.json` and `.bashrc`: neither name gets a line;
   - a team in `app [1]/` with a linked worktree: 94 lines, the prefix written as `/app \[1]/`, the mount points hidden at the worktree's top and in `app [1]/` of both checkouts, `app [1]/deeper/.bashrc` visible;
   - removed entries are appended again with one marker, and a removed `!/.vscode/` is not;
-  - a symlink to `.gitignore` is refused and `.gitignore` keeps its bytes;
+  - a symlink to `.gitignore` is refused and `.gitignore` keeps its bytes; a link whose target has every line is refused too;
+  - with `.vscode` and `.claude` as symlinks, `.mcp.json` with content and empty `.bashrc` and `.idea` files: the call writes, both links and `.mcp.json` stay in `git status`, the two empty files are hidden, and after the `.vscode` link is removed the next call appends its two lines;
+  - a submodule at `.claude/skills` does not stop the call;
+  - a `.gitignore` rule `.vscode/` still hides the directory after our `!/.vscode/` is written;
   - a missing `info` directory is created; a plain directory, a bare repository and a `PATH` without `git` return `None`; an exclude path that is a directory raises `IsADirectoryError`;
   - 48 calls from 12 processes at once leave one marker and no repeated line.
 - The block against the real mount points (checked on the first draft's lines, which are the same when no owner rule applies): passed as `core.excludesFile`, they take `git status --porcelain --untracked-files=all` in my worktree from 22 untracked entries to none, and the main checkout from 12 to none. Inside the sandbox these are character devices, and they are hidden too.
@@ -236,7 +271,8 @@ I applied sections 1, 2 and 3 to a scratch clone at `5db8dfe` (master `0d4eca9` 
 
 ## Risks and open points
 
-- **@operator's word on "Why Factory asks Git".** The plan departs from the literal rule 3 for the two reasons given there.
+- **@operator's word on "Why a directory is not skipped".** The plan departs from the literal third-round rule 3 for the reason given there.
+- **Lines under a symlinked `.claude`** are still written. Git never looks beyond the link, so they match nothing in that checkout and are harmless.
 - **A rule the owner adds later.** If the owner starts to ignore `.vscode/` globally after the block is written, our `!/.vscode/` still shows that directory. The owner deletes that one line; Factory does not add it again.
 - **Owner rules with wildcards that un-ignore a file's name** (for example `!.v*` in `info/exclude`) are not detected, and `/name` is written after them. Only the four exact forms are checked.
 - **A new file with one of these names.** A project that creates its first `.mcp.json` or `.claude/settings.json` after `up` does not see it in `git status`, and `git add` refuses it until `-f`, naming the ignore rule. Tracked files are not affected. This comes with the issue's approach.
