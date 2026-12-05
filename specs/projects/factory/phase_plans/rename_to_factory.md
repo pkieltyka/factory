@@ -51,6 +51,13 @@ test ! -e ~/.claude/skills/factory && cp -R skill ~/.claude/skills/factory
 
 The paragraph names no release: the owner decided (2026-12-05) that the older release needs no caveats, and the guard is right for any existing folder. The paragraph that follows ("You can symlink the skill directory instead…") stays.
 
+## The README banner
+
+@operator's decision (2026-12-05), after @reviewer raised it at `7a9f12c`: this Factory ships under the name `factory` with this rename, and the owner has dropped the older release. So the banner goes in this PR.
+
+- **`README.md`:** delete line 3, the quoted line that starts "**This checkout is Factory for herdr-core.**", and the blank line after it. `# Factory` is then followed by `## What's new in v2`. Nothing else on the page changes: I read it for wording that is plainly false once the banner is gone and found none.
+- **`SkillTextTests.test_no_removed_commands_or_stale_instructions`:** delete the `banner` string and the two lines that skip it (`if page == … and line == banner:` and `continue`). The older release's name is then forbidden in every published page, the README included.
+
 ## State paths
 
 Nothing changes, and nothing needs moving.
@@ -145,12 +152,13 @@ Item 4 is the guard against a `factory2` left behind or put back: it reads `READ
 ## Steps
 
 1. Create the branch from master after the lint PR and cherry-pick this plan.
-2. Make the five test edits and add the new test. `python3 tests/test_factory.py SkillTextTests ConfigTests` fails on the name, the hint and the pages.
+2. Make the five test edits and add the new test (test items 1 to 6). `python3 tests/test_factory.py SkillTextTests ConfigTests` fails on the name, the hint and the pages.
 3. Replace `factory2` with `factory` in the six published files. Make the two edits in `factory.py`. Change the install example as "The install example" says. The tests pass.
 4. Add the sentence to `release-candidate.md`.
 5. `git grep -n -i factory2` now finds only the "Stays" rows of the table, the guards in test items 2 and 4, and this plan.
 6. Run `python3 tests/test_factory.py`, `FACTORY_TEST_HC=real python3 tests/test_factory.py` and `python3 tests/qa.py run --fake`. The fake gate passes its 39 rows.
-7. `git diff --stat` against the base names this plan and nine files: the six published files, `skill/scripts/factory.py`, `tests/test_factory.py` and `docs/qualification/release-candidate.md`. `tests/live.py`, `tests/qa.py`, `tests/replay.py`, `tests/e2e.py` and `tests/qa.toml` are not in it.
+7. Remove the README banner and its allowance in the test, as "The README banner" says.
+8. `git diff --stat` against the base names this plan and nine files: the six published files, `skill/scripts/factory.py`, `tests/test_factory.py` and `docs/qualification/release-candidate.md`. `tests/live.py`, `tests/qa.py`, `tests/replay.py`, `tests/e2e.py` and `tests/qa.toml` are not in it.
 
 ## What I checked
 
@@ -161,6 +169,7 @@ I applied steps 2 and 3 to a scratch clone at `338d99c`:
 - The full fake-`hc` unit suite, before the install example was added: 814 tests pass, 29 skipped. The install example changes one docs page and adds one test, which is in the 43 above.
 - After the edits, `git grep -i factory2` outside `notes/` and `specs/` finds only `release-candidate.md` (4), `tests/live.py` (2), the scan test's folder and the two guards.
 - The older Factory's state layout, from `origin/v1`'s `factory.py`, and this team's own state folder, which holds both layouts side by side.
+- The banner removal on a clone at `7a9f12c`: with the allowance dropped and the banner still in the README, `test_no_removed_commands_or_stale_instructions` fails. With the banner removed, the 43 tests pass.
 
 ## Risks and open points
 
