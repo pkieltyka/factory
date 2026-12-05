@@ -11335,6 +11335,63 @@ class QualifyReportTests(unittest.TestCase):
 
 
 class QualifyFrameworkTests(unittest.TestCase):
+    def test_omp_qualification_checks_the_selected_model(self):
+        """#322: an unusable omp model skips the cases before any team starts."""
+        directory = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        calls = directory / "calls"
+        catalog = directory / "catalog"
+        omp = directory / "omp"
+        omp.write_text(f"""#!/bin/sh
+printf '%s\\n' "$*" >> {shlex.quote(str(calls))}
+test "$*" = models && cat {shlex.quote(str(catalog))}
+""")
+        omp.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, {"PATH": f"{directory}:{os.environ.get('PATH', '')}"}))
+        self.enterContext(patch.object(live, "_versions", return_value={}))
+        self.enterContext(patch.object(live.RealAdapter, "version", return_value="omp fixture"))
+        invoked = []
+
+        def trial(case):
+            def record(run, role, harness, adapter):
+                invoked.append(case)
+                reason = "fixture failure" if outcome == "fail" else None
+                for name, _ in live.subcases(case, role, harness):
+                    run.row(case, name, role, harness, outcome, "fixture", reason=reason)
+            return record
+
+        self.enterContext(patch.dict(live.CASE_FUNCTIONS, {2: trial(2), 7: trial(7)}))
+        default = live.harness_table()["omp"]["models"][0]
+        provider, _, model = default.partition("/")
+        other = "openai-codex/gpt-6-luna"
+        listing = "openrouter (1)\n│ openai/gpt-6-astra │ 100K │\nopenai-codex (1)\n│ gpt-6-luna │ 100K │\n"
+        with_default = listing + f"{provider} (1)\n│ {model} │ 100K │\n"
+        scenarios = [
+            ("", with_default, "pass"),
+            (other, listing, "pass"),
+            ("gpt-6-luna", listing, "pass"),
+            (other, listing, "fail"),
+            ("", listing, "not_run"),
+            ("openai-codex/missing", listing, "not_run"),
+            (other, None, "not_run"),
+        ]
+        for override, available, outcome in scenarios:
+            with self.subTest(override=override, available=available, outcome=outcome):
+                calls.unlink(missing_ok=True)
+                invoked.clear()
+                if available is None:
+                    catalog.unlink(missing_ok=True)
+                else:
+                    catalog.write_text(available)
+                with patch.dict(os.environ, {"FACTORY_QA_MODEL_OMP": override}):
+                    evidence, code = live.qualify("omp", "member", [2, 7])
+                self.assertEqual(evidence["profiles"][0]["model"], override or default)
+                self.assertEqual(calls.read_text().splitlines(), ["models"])
+                self.assertEqual(invoked, [] if outcome == "not_run" else [2, 7])
+                self.assertEqual(code, {"pass": 0, "fail": 1, "not_run": 2}[outcome])
+                self.assertEqual({row["status"] for row in evidence["rows"]}, {outcome})
+                if outcome == "not_run":
+                    self.assertTrue(all("set FACTORY_QA_MODEL_OMP" in row["reason"] for row in evidence["rows"]))
+
     def test_startup_miss_keeps_the_cutoff_sample_and_the_later_ready_state(self):
         import live
 
