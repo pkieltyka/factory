@@ -12546,6 +12546,11 @@ class E2EJudgeTests(unittest.TestCase):
                                       *sample.messages[5:])},
                         {"messages": (*sample.messages[:5], replace(sample.messages[5], terminal="t2"), *sample.messages[6:])}):
             self.assertEqual(self.status(replace(sample, **changes), "exit-then-up"), "fail")
+        older = replace(sample.messages[4], meta={"what": "exit", "term": "t2"})   # saved before #275: still judged
+        self.assertEqual(self.status(replace(sample, messages=(*sample.messages[:4], older, *sample.messages[5:])),
+                                     "exit-then-up"), "pass")
+        self.assertEqual(self.status(replace(sample, messages=(*sample.messages[:4], replace(older, meta={
+            "what": "exit", "term": "x"}), *sample.messages[5:])), "exit-then-up"), "fail")
 
     def test_empty_board_requires_silence_and_pickup_of_the_moved_item(self):
         sample = e2e.Evidence((e2e.Ticket("(1)", state="In progress"),), (
