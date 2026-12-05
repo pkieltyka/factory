@@ -1635,12 +1635,13 @@ def final(r, ident, to):
 
 
 def review_request(m, b):
-    """Whether m asks the reviewer to review commit b: Factory's own review_commit, or a plain "please review ... b".
-    A message that only mentions b is not a request, even one that replaces R1 (a withdrawal can)."""
+    """Whether m asks the reviewer to review commit b: Factory's own review_commit, or a plain "please review ... b"
+    within one sentence. A message that only mentions b is not a request, even one that replaces R1 (a withdrawal
+    can)."""
     if "reviewer" not in m["to"]:
         return False
     return (m.get("review_commit") == b
-            or re.search(rf"\bplease review\b[^.\n]*{b[:7]}", m["text"], re.IGNORECASE) is not None)
+            or re.search(rf"\bplease review\b[^.!?\n]*{b[:7]}", m["text"], re.IGNORECASE) is not None)
 
 
 def stale_review(r):

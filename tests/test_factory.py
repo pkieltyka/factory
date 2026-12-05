@@ -14694,7 +14694,8 @@ class QaGateTests(unittest.TestCase):
 
     def test_stale_review_kills_the_keeper_after_a_drop_or_a_replacement(self):
         """#323: the kill waits for R1 to be dropped, not for an operator's new request; NEW is the operator's review
-        request for B, else the author's, and a message that only names B (a withdrawal of R1 included) is none."""
+        request for B, else the author's, and a message that only names B (a withdrawal of R1 included) is none. An
+        operator that drops R1 before the prompt gets no prompt; R1 gone any other way stops the run."""
         a, b = "a" * 40, "b" * 40
         base = [*_msg(3, "operator", ["reviewer"], f"Please review commit {a} on fix."),
                 _out(3, "reviewer", "queued", why="busy"),
@@ -14710,11 +14711,14 @@ class QaGateTests(unittest.TestCase):
         delivered = [_out(i, "reviewer", "delivered", term="t4", turn=2, started=True) for i in (4, 5, 6)]
         cases = {"replacement": (author[:0], replacement, 7), "drop only": (author, drop, 6),
                  "both": (author, replacement, 7), "a withdrawal alone": (fyi, withdrawal, None),
-                 "a withdrawal beside the author's request": (author, withdrawal, 6)}
+                 "a withdrawal beside the author's request": (author, withdrawal, 6),
+                 "dropped before the prompt": (author, drop, 6),
+                 "gone for another reason": (author, [_out(3, "reviewer", "dropped", why="expired")], None)}
         for name, (sent, answer, expected) in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
-                before = [*base, *sent]
-                after = [*before, *answer, *delivered[:2], *delivered[2:3] * bool(sent)]
+                unprompted = name in ("dropped before the prompt", "gone for another reason")
+                before = [*base, *sent, *answer * unprompted]
+                after = [*base, *sent, *answer, *delivered[:2], *delivered[2:3] * bool(sent)]
                 state = {"answered": False, "killed": False}
                 done = []
                 driver = replay.Replay.__new__(replay.Replay)
@@ -14725,7 +14729,7 @@ class QaGateTests(unittest.TestCase):
                 driver.team = types.SimpleNamespace(operator="t1", member={"lead-dev": "t3", "reviewer": "t4",
                                                                             "pm": "t5"}.get)
                 driver.log_bytes = lambda: "".join(json.dumps(r) + "\n" for r in (
-                    after if state["answered"] else before)).encode()
+                    after if state["answered"] or state["killed"] else before)).encode()
                 driver.terminals = lambda: [
                     {"address": t, "stage": "live", "state": "working" if t == "t4" and not state["killed"] else
                      "done" if t == "t4" else "idle"} for t in ("t1", "t3", "t4", "t5")]
@@ -14747,8 +14751,15 @@ class QaGateTests(unittest.TestCase):
                 git = lambda cwd, *args, check=True: b + "\n" if args[0] == "rev-parse" else ""
                 with (patch.object(replay, "bring_up"), patch.object(replay, "last_id", return_value=0),
                       patch.object(replay, "git", side_effect=git)):
+                    if name == "gone for another reason":
+                        with self.assertRaisesRegex(replay.Stopped, "R1 #3 is gone for another reason"):
+                            replay.stale_review(driver)
+                        self.assertNotIn(("kill", "kill-1"), done)
+                        continue
                     replay.stale_review(driver)
                 self.assertIsNone(driver.stopped)
+                self.assertEqual((("owner", "prompt 1") in done, driver.facts.get("unprompted")),
+                                 (False, True) if unprompted else (True, None))
                 self.assertIn(("kill", "kill-1"), done)
                 self.assertEqual(done[-1], ("snapshot", "scenario-end"))
                 self.assertEqual((driver.facts["R1"], driver.facts["N1"], driver.facts["N2"], driver.facts["B"]),
@@ -14760,6 +14771,9 @@ class QaGateTests(unittest.TestCase):
         self.assertFalse(replay.review_request(request(f"Withdraw my previous request. {b} is ready; no review "
                                                        "needed.", replaces=[3]), b))
         self.assertFalse(replay.review_request(request(f"Please review. FYI {b[:7]} is on fix"), b))
+        for end in "!?":           # @reviewer: any sentence end, not only a period
+            self.assertFalse(replay.review_request(request(f"Please review the old draft{end} Commit {b[:7]} is "
+                                                           "unrelated; do not review it."), b), end)
         self.assertFalse(replay.review_request(request(f"Please review fix at {b[:7]}", to=("pm",)), b))
 
     def test_the_new_request_is_the_operator_s_or_the_author_s(self):
