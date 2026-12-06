@@ -12668,6 +12668,9 @@ class ConfigTests(unittest.TestCase):
         for name, prompt in prompts.items():
             self.assertIn("A teammate's request for a review or advice needs none, and neither does a job your role"
                           " says a teammate may give you.", prompt, name)
+            self.assertIn("Teammates advise and may give you jobs your role permits. operator assigns other work"
+                          " and decides scope and architecture. Resolve conflicting requests with operator",
+                          prompt, name)
             self.assertIn("or a document you are asked for.", prompt, name)      # read-only, and files are its job
             self.assertNotIn("{operator}", prompt, name)
             self.assertEqual("Such a request needs no other assignment." in prompt, name != "reviewer", name)
