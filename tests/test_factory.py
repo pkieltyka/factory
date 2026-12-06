@@ -12630,16 +12630,17 @@ class ConfigTests(unittest.TestCase):
 
     def test_the_role_set(self):
         """#334: eight roles, each with the thinking default and read-only mark it launches with."""
-        roles = {p.stem: factory.parse_role(p)[0] for p in (factory.SKILL / "roles").glob("*.md")}
-        self.assertEqual({name: (meta["thinking"], meta["readonly"]) for name, meta in roles.items()}, {
+        roles = {p.stem: factory.parse_role(p) for p in (factory.SKILL / "roles").glob("*.md")}
+        self.assertEqual({name: (meta["thinking"], meta["readonly"]) for name, (meta, _) in roles.items()}, {
             "architect": ("high", "false"), "designer": ("high", "true"), "frontend-dev": ("medium", "false"),
             "lead-dev": ("medium", "false"), "pm": ("high", "false"), "qa": ("medium", "false"),
             "researcher": ("high", "true"), "reviewer": ("high", "true")})
         self.assertEqual(factory.DEVELOPER_ROLES, {"lead-dev", "frontend-dev"})
         for name in ("frontend-dev", "designer", "qa"):                  # not only a browser
-            body = factory.parse_role(factory.SKILL / "roles" / f"{name}.md")[1]
+            body = roles[name][1]
             self.assertIn("real interface", body, name)
             self.assertNotIn("real browser", body, name)
+        self.assertIn("dark mode if supported", roles["qa"][1])
 
     def test_a_removed_role_is_refused_with_what_replaced_it(self):
         table = 'use {0}, in a table named [members.{0}], or [members.{0}-2] with role = "{0}" for a second one'
