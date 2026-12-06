@@ -12689,10 +12689,11 @@ class ConfigTests(unittest.TestCase):
             prompts = {name: e.run("brief", name).stdout for name in ("lead-dev", "reviewer")}
             say = e.run("say", "--help").stdout
         for name, prompt in prompts.items():
-            self.assertIn("For a review request, add `--review-branch BRANCH --review-commit OID` to the send command,"
-                          " with your short local branch name and the full commit ID, so Factory warns the reviewer if"
-                          " the branch moved before delivery. When you push a new head, replace your outstanding"
-                          " request with `--replaces N` and the new commit.", prompt, name)
+            self.assertIn("To request review of committed work, add `--review-branch BRANCH --review-commit OID` to the"
+                          " send command, with your short local branch name and the full commit ID, so Factory warns the"
+                          " reviewer if the branch moved before delivery. For uncommitted work, name the changed paths"
+                          " instead and leave both flags off. When the head changes, replace your outstanding request"
+                          " with `--replaces N` and the new commit.", prompt, name)
         for flag in ("--review-branch BRANCH", "--review-commit OID", "--replaces"):
             self.assertIn(flag, say)
 
