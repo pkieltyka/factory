@@ -6,23 +6,26 @@ status: draft
 
 Builds on #334 (PR head `bdae759` on `peter/334-roles`), whose eight role names this uses. Every "before" text below is the file as #334 leaves it. Docs, one template, one harness fact and tests: `skill/scripts/factory.py` does not change.
 
+Round 2. architect-2's round 1 (message 363) and the operator's decisions (messages 362, 364 and 366) are folded in: the owner chooses the harnesses before any is probed, the model-family rule covers every developer a reviewer checks, frontend-dev is in the worktree default, and the README links to the template in place of its own table.
+
 ## Decision
 
-- **`skill/references/cmd_setup.md`:** its top, from "# Setup" down to "## Write and validate", is replaced. It asks the issue's six questions in order, keeps the remaining questions as a seventh step, and gives the starting points as a table of members.
+- **`skill/references/cmd_setup.md`:** its top, from "# Setup" down to "## Write and validate", is replaced. It asks the issue's six questions in order, keeps the remaining questions as a seventh step, and gives the starting points as a table of members. In step 5 the owner says which installed harnesses the team may use before any of them is run (#315).
 - **`skill/templates/factory.toml`:** it holds the favourite models by role as a comment block in a fixed form, and a table for every member of every starting point. Small is live and the rest are commented.
 - **Setup still runs on what exists:** `factory.py harnesses --list-only` reads PATH only, and `factory.py harnesses NAME ...` checks only the named harnesses (#315). Nothing new is needed in the script.
 - **Tests keep the two files honest:** the template's tables load and match the favourites, every favourite is a model `harnesses.toml` knows, and the guide's questions and table are pinned.
 
-## Questions and choices for the operator
+## Decisions
 
-The first is a question I could not settle from the issue. The others are my recommendations, built into the text below.
+Settled by the operator (messages 362 and 364):
 
-1. **The designer's favourite models: the issue names none.** I used frontend-dev's list (Claude Opus high, then Codex Sol high), since both work in the product's interface. Owner: operator.
-2. **"Model family" means one vendor's models**: Claude, GPT, Gemini, GLM. The rule is applied to the first of each pair: architect-2 differs from architect, and the reviewer from lead-dev. With the favourites, an Elite lead-dev-2 on Codex Sol then shares a family with the Luna reviewer. Making the reviewer differ from every developer is not possible once the two developers differ.
-3. **The definition of done goes under `## Project` in `FACTORY.md`**, not in a new section. This repo's own brief already keeps its test commands there, and #335's Workflow table stays the only lifecycle.
+1. **The designer's favourites** are Claude Opus high, then Codex Sol high, as frontend-dev's.
+2. **The model-family rule applies to the member actually checked.** A family is one vendor's models, judged by the model and not the harness. architect-2 differs from architect, and a reviewer differs from every developer whose work it checks. So Elite starts with both lead-devs on Claude Opus high and the reviewer on Codex Luna; lead-dev-2 may be agy Neon high when agy is installed. When the chosen harnesses cannot meet the rule, setup says so and asks.
+3. **The definition of done goes under `## Project` in `FACTORY.md`**, not in a new section. #335's Workflow table stays the only lifecycle.
 4. **The stock Small formation changes to the first favourites**: lead-dev from Codex `gpt-6-astra` high to Claude `claude-opus-5-5` high, since a Small lead-dev also plans, and the reviewer from Luna high to Luna medium.
-5. **`gpt-6.1-terra` joins Codex's recommended models in `skill/harnesses.toml`.** It is the pm's first favourite and this team's reviewer runs it today. Without it `harnesses codex` never lists it under "available", and the favourites test below could not pass.
-6. **"opencode DeepSeek 4.1" is left out** of lead-dev's and pm's favourites. `harnesses.toml` has no opencode ID for it, and I did not run opencode to look one up. Adding it later is one ID in `harnesses.toml` and one entry in the template. Owner: operator, to ask the owner for the exact ID.
+5. **`gpt-6.1-terra` joins Codex's recommended models in `skill/harnesses.toml`.** It is the pm's first favourite and this team's reviewer runs it today.
+6. **"opencode DeepSeek 4.1" stays out of the favourites until its ID is confirmed**, and the template says so in one "Pending" line. Adding it later is one ID in `harnesses.toml` and one entry in the template.
+7. **The README links to the template** and no longer carries its own table of favourite models.
 
 ## `skill/references/cmd_setup.md`
 
@@ -40,8 +43,8 @@ Infer what the repo already answers and ask only for the rest.
 2. **Screens.** "Will people use graphical screens or an interactive terminal screen?" Infer the answer from the repo when it is clear, and ask otherwise. A yes adds the members under "With screens".
 3. **Research.** "Is there a decision you'd like research to inform?" A yes adds a researcher, and the answer becomes its first job.
 4. **Done.** "What proves the work is done?" Record the test, lint and type-check commands and one end-to-end check under `## Project` in `FACTORY.md`. They are the team's shared definition of done, and the checks its Workflow section asks for.
-5. **Harnesses.** Say "checking which harnesses are installed", then run `factory.py harnesses --list-only`. It reads PATH and runs no harness. Report missing-harness fixes.
-6. **Models.** Suggest a harness, model and thinking level for each role from the favourites at the top of the [formation template](../templates/factory.toml): the first whose harness is installed, under the model-family rule below. A single harness for the whole team is fine when the owner wants it. Then run `factory.py harnesses NAME ...` with only the harness names in the suggestion, to confirm their models are available. Never run a harness the team will not use.
+5. **Harnesses.** Say "checking which harnesses are installed", then run `factory.py harnesses --list-only`. It reads PATH and runs no harness. Show the installed harnesses with any missing-harness fixes, and ask which of them the team may use; reuse a choice the owner already gave. Then run `factory.py harnesses NAME ...` with only those names. Never run a harness the owner has not chosen.
+6. **Models.** Suggest a harness, model and thinking level for each role from the favourites at the top of the [formation template](../templates/factory.toml): the first that step 5 reported available, under the model-family rule below. A single harness for the whole team is fine when the owner wants it. When the chosen harnesses cannot meet the rule, say so and ask. `[operator]` keeps this pane's own harness and model: its favourites line is advice for the owner, not a change setup makes.
 7. Ask in one round only for what is still missing: project scope, tracker and ready rules, any read-only ready check and its command, notes and a private notes folder, any spec, browser or review tool, and whether work reaches the main branch through pull requests. The skill's `recipes/` hold tested choices for the optional sections. Propose one when its check passes, name the alternative and keep a tracker or tool the project already uses. For tasks, propose `gh` when the remote is GitHub, its check passes and the owner confirms issue-write permission. Otherwise propose `TODO.md`. Use `todos` for a GitHub project board.
 8. Show name, role, harness, model, thinking and project responsibility. Adjust the member roster until agreed.
 
@@ -57,8 +60,8 @@ The owner can change any role, count, harness or model. The stock [formation tem
 
 - **Small:** the lead-dev plans and builds. For non-trivial work it writes a short plan first, and the reviewer checks it once.
 - **The tracker:** the operator keeps it on Small and Standard. With a pm, the pm owns tracker writes and the operator still assigns and integrates work.
-- **Model families:** a family is one vendor's models, such as Claude, GPT, Gemini or GLM. architect-2 is from a different family than architect, and the reviewer from a different family than lead-dev: a second family catches different mistakes.
-- **Worktrees:** on Standard and Elite, every developer and architect gets `worktree = true`. On Small the members share the main checkout unless the owner asks for worktrees.
+- **Model families:** a family is one vendor's models, such as Claude, GPT, Gemini or GLM. architect-2 is from a different family than architect, and a reviewer from a different family than every developer whose work it checks: a second family catches different mistakes. The family is the model's, whichever harness runs it. So Elite starts with both lead-devs on one family and the reviewer on another.
+- **Worktrees:** on Standard and Elite, every developer (lead-dev and frontend-dev) and architect gets `worktree = true`. On Small the members share the main checkout unless the owner asks for worktrees.
 - frontend-dev, designer and qa work through the product's real interface: a browser tool for a web app, the terminal for a CLI or TUI, a simulator or desktop tool for mobile and desktop. A researcher needs web search and page fetching. Verify the tool is available, or ask, before assigning that work.
 - Use the role's thinking default unless the task warrants another supported level. An `agy` member defaults to `gemini-4-neon` at `high`. Choose another family and `thinking`, or an exact ID from `agy models` such as `gemini-4-neon-low`. The highest Claude/Codex levels are refused by `harnesses.toml`.
 - Default permissions are full: explain the safe-machine assumption (Permissions, below). Use guarded if the user requests it.
@@ -108,13 +111,15 @@ Two more lines change further down, in "Write and validate":
 # ready_check_every = 300 # seconds between ready checks (60 or more)
 
 # Favourite models by role, best first, as `harness model thinking`. Setup suggests the first whose harness is
-# installed. architect-2 is from a different model family than architect, and the reviewer from a different one
-# than lead-dev. If a harness no longer offers an ID, take the newest of that family from `factory.py harnesses NAME`.
+# installed. architect-2 is from a different model family than architect, and a reviewer from a different one
+# than every developer it checks. If a harness no longer offers an ID, take the newest of that family from
+# `factory.py harnesses NAME`.
 #   operator: claude claude-opus-5-5 medium | codex gpt-6.2-sol medium
 #   architect: claude claude-fable-5-2 high | codex gpt-6.2-astra high | agy gemini-4-neon high
 #   lead-dev: claude claude-opus-5-5 high | codex gpt-6.2-sol high | agy gemini-4-neon high
 #     | pi z-ai/glm-5.3-flash | pi deepseek/deepseek-v4.1-flash-1017 | omp z-ai/glm-5.3-flash
 #     | omp deepseek/deepseek-v4.1-flash-1017 | opencode openrouter/z-ai/glm-5.3-flash
+#   lead-dev-2: claude claude-opus-5-5 high | agy gemini-4-neon high
 #   frontend-dev: claude claude-opus-5-5 high | codex gpt-6.2-sol high
 #   designer: claude claude-opus-5-5 high | codex gpt-6.2-sol high
 #   reviewer: codex gpt-6-luna medium | claude claude-opus-5-5 high
@@ -124,6 +129,7 @@ Two more lines change further down, in "Write and validate":
 #   qa: claude claude-opus-5-5 medium
 # The flash models suit a lead-dev whose plans come from an architect: not a Small team's only lead-dev, who also
 # plans. The Codex reviewer pairs with a review tool such as codegenie, the Claude one with a review skill.
+# Pending until its opencode ID is confirmed: DeepSeek 4.1 on opencode, for lead-dev and pm.
 
 [operator]
 name = "operator"   # the operator agent's @name and pane title; fixed while the team runs
@@ -150,7 +156,8 @@ thinking = "medium"
 # thinking = "high"
 # worktree = true
 
-# Elite adds a second architect, a second developer and a PM. With a PM, the PM owns tracker writes.
+# Elite adds a second architect, a second developer and a PM. With a PM, the PM owns tracker writes. Both
+# developers are on one family, so the reviewer differs from each of them.
 # [members.architect-2]
 # role = "architect"
 # harness = "codex"
@@ -160,8 +167,8 @@ thinking = "medium"
 
 # [members.lead-dev-2]
 # role = "lead-dev"
-# harness = "codex"
-# model = "gpt-6.2-sol"
+# harness = "claude"
+# model = "claude-opus-5-5"
 # thinking = "high"
 # worktree = true
 
@@ -172,7 +179,8 @@ thinking = "medium"
 # thinking = "high"
 
 # When people will use graphical screens or an interactive terminal screen: a frontend developer on any team,
-# a designer on Standard and Elite, and QA on Elite.
+# a designer on Standard and Elite, and QA on Elite. On Standard and Elite, add worktree = true to frontend-dev
+# as to lead-dev.
 # [members.frontend-dev]
 # harness = "claude"
 # model = "claude-opus-5-5"
@@ -203,8 +211,9 @@ thinking = "medium"
 ````
 
 - **The favourites block has a fixed form**, which the tests parse: `#   ROLE: harness model [thinking] | ...`, with a continuation line starting `#     |`. A missing thinking level means the role's default.
-- **Each table is its role's first favourite.** architect-2 and lead-dev-2 take the second, which puts them on the other family from the first of their role.
-- **`# worktree = true` under lead-dev** is the one line a Standard or Elite owner uncomments in a live table.
+- **Each table is a first favourite.** architect-2 takes the architect's second, which puts it on another family. lead-dev-2 has its own line, so that both developers stay on a family the reviewer is not on.
+- **A favourite is not always allowed.** frontend-dev's and lead-dev's lists include Codex Sol, which setup may suggest only when the reviewer is not on GPT. Step 6 applies the rule; the list only gives the order.
+- **`# worktree = true` under lead-dev** is the one line a Standard or Elite owner uncomments in a live table. The comment above frontend-dev's table says to add the same line there.
 - `init` copies this file when a project has no sample, so the block also reaches the owner's own `factory.toml` as a reference.
 
 ## `skill/harnesses.toml`
@@ -220,7 +229,7 @@ thinking = "medium"
 | File | Edit |
 |---|---|
 | `README.md`, the starting-points sentence | "**Elite** has two architects and two developers, with an optional second reviewer. Any team can add a PM for more tracker work." becomes "**Elite** has two architects, two developers and a PM. A project with screens adds a frontend developer, then a designer and QA on the larger teams, and any team can add a researcher." |
-| `README.md`, the favourite-setup table | The row "reviewer, pm · Codex Luna" becomes two rows, "reviewer · Codex Luna" and "pm · Codex Terra". The row "frontend-dev · Claude Opus" becomes "frontend-dev, designer, qa · Claude Opus". |
+| `README.md`, "Mix model families by role." | The sentence "A favourite setup:" and the four-row table under it are replaced by: "Setup suggests a model for each role from a list of favourites at the top of the [formation template](skill/templates/factory.toml): for example a Claude Fable architect with a Codex Astra second architect, Claude Opus developers and a Codex Luna reviewer." The paragraph after it ("Or run GLM 5.3 as a pi member, ...") stays. |
 | `docs/README.md`, under "The team" | "Elite has two architects and two developers, with an optional second reviewer. Add a PM to own tracker writes for a larger board or several projects. Add other roles as the work requires." becomes "Elite has two architects, two developers and a PM who owns tracker writes. A project with screens adds a frontend developer, a designer on Standard and Elite, and QA on Elite. Add a researcher when a decision needs research." |
 | `docs/getting-started.md`, "Form the team" | After "Setup can use your existing team or offer Small, Standard and Elite for you to tailor." add: "It asks whether people will use screens, whether a decision needs research and what proves the work is done. Then it checks which harnesses are installed and suggests a model for each role." |
 
@@ -254,20 +263,36 @@ New, in `SkillTextTests` above `test_template_formation_has_no_active_autonomy_k
         with Env(formation(members)) as e:
             cfg = factory.Config(e.repo)
             self.assertEqual(set(cfg.members), set(members))
-            for name in ("architect", "architect-2", "lead-dev-2"):      # Standard and Elite: their own worktrees
+            for name in ("lead-dev", "frontend-dev"):                    # Small: the shared checkout
+                self.assertFalse(factory.plan(cfg, name)["reusable"], name)
+        for name in ("lead-dev", "frontend-dev"):                        # Standard and Elite, as its comments say
+            self.assertNotIn("worktree", members[name])
+            members[name]["worktree"] = True
+        template = (factory.SKILL / "templates/factory.toml").read_text()
+        self.assertIn("\n# worktree = true         # Standard and Elite:", template.split("[members.reviewer]")[0])
+        self.assertIn("add worktree = true to frontend-dev\n# as to lead-dev.", template)
+        with Env(formation(members)) as e:
+            cfg = factory.Config(e.repo)
+            for name in ("architect", "architect-2", "lead-dev", "lead-dev-2", "frontend-dev"):
                 self.assertTrue(factory.plan(cfg, name)["reusable"], name)
-        for name, m in members.items():      # each table is its role's first favourite; a second one, the second
-            role = name if name == "reviewer-2" else m.get("role", name)
-            expected = favourites[role][1 if name in ("architect-2", "lead-dev-2") else 0]
+        for name, m in members.items():      # each table is a first favourite; architect-2 is its role's second
+            expected = (favourites["architect"][1] if name == "architect-2"
+                        else favourites[name if name in favourites else m["role"]][0])
             self.assertEqual([m["harness"], m["model"], m["thinking"]], expected, name)
-        family = lambda name: members[name]["harness"]
+        def family(name):                                # the model's vendor, whichever harness runs it
+            return re.fullmatch(r"(?:[a-z0-9-]+/)*([a-z]+)[-0-9.].*", members[name]["model"])[1]
+        self.assertEqual([family(n) for n in ("architect", "lead-dev", "reviewer")], ["claude", "claude", "gpt"])
         self.assertNotEqual(family("architect"), family("architect-2"))  # the model-family rule
-        self.assertNotEqual(family("lead-dev"), family("reviewer"))
+        for reviewer in ("reviewer", "reviewer-2"):                      # against every developer it checks
+            for developer in ("lead-dev", "lead-dev-2", "frontend-dev"):
+                self.assertNotEqual(family(reviewer), family(developer), (reviewer, developer))
+        self.assertIn("a reviewer from a different family than every developer whose work it checks",
+                      (factory.SKILL / "references/cmd_setup.md").read_text())
 
     def test_template_favourites_are_models_factory_knows(self):
         _, favourites = self.template_formation()
         roles = {p.stem for p in (factory.SKILL / "roles").glob("*.md")}
-        self.assertEqual(set(favourites), roles | {"operator", "reviewer-2"})
+        self.assertEqual(set(favourites), roles | {"operator", "lead-dev-2", "reviewer-2"})
         for role, choices in favourites.items():
             for harness, model, *thinking in choices:
                 with self.subTest(role=role, harness=harness, model=model):
@@ -280,8 +305,10 @@ New, in `SkillTextTests` above `test_template_formation_has_no_active_autonomy_k
         steps = ["1. **Team shape.**", '"Will people use graphical screens or an interactive terminal screen?"',
                  '"Is there a decision you\'d like research to inform?"', '"What proves the work is done?"',
                  'Say "checking which harnesses are installed", then run `factory.py harnesses --list-only`',
-                 "from the favourites at the top of the [formation template](../templates/factory.toml)",
-                 "run `factory.py harnesses NAME ...` with only the harness names in the suggestion"]
+                 "ask which of them the team may use",                 # #315: the owner chooses before any probe
+                 "Then run `factory.py harnesses NAME ...` with only those names",
+                 "from the favourites at the top of the [formation template](../templates/factory.toml)"]
+        self.assertIn("Never run a harness the owner has not chosen.", setup)
         self.assertEqual(sorted(steps, key=setup.index), steps)
         rows = dict(re.findall(r"(?m)^\| \*\*(Small|Standard|Elite)\*\* \| (.+) \|$", setup))
         self.assertEqual(rows, {
@@ -292,9 +319,13 @@ New, in `SkillTextTests` above `test_template_formation_has_no_active_autonomy_k
                      " | researcher; reviewer-2 for work that could lose data or touch security"})
 ```
 
-- `test_template_holds_every_starting_point`: Small is the live team; all eleven tables load as one formation; the two architects and lead-dev-2 get reusable worktrees; each table is the favourite the note above says; and the template obeys the model-family rule, read here as a different harness.
-- `test_template_favourites_are_models_factory_knows`: every role file, the operator and reviewer-2 have a line, and every entry names a harness and a model in `harnesses.toml`. A favourite that goes stale there fails this test.
-- `test_setup_asks_its_questions_in_order`: the six questions appear in the guide in the issue's order, and the three rows of the starting-points table are exactly the issue's.
+- `test_template_holds_every_starting_point`:
+  - Small is the live team, and all eleven tables load as one formation.
+  - As shipped, lead-dev and frontend-dev share the main checkout (Small). With `worktree = true` added to both, as the template's two comments say, both developers, lead-dev-2 and the two architects get reusable worktrees (Standard and Elite).
+  - Each table is the favourite the note above says.
+  - The model-family rule holds by model identity: architect-2 differs from architect, and each of reviewer and reviewer-2 differs from each of lead-dev, lead-dev-2 and frontend-dev. The guide carries the rule's sentence.
+- `test_template_favourites_are_models_factory_knows`: every role file, the operator, lead-dev-2 and reviewer-2 have a line, and every entry names a harness and a model in `harnesses.toml`. A favourite that goes stale there fails this test.
+- `test_setup_asks_its_questions_in_order`: the questions appear in the guide in the issue's order, the owner is asked which harnesses the team may use before the line that probes them, and the three rows of the starting-points table are exactly the issue's.
 
 ## Steps
 
@@ -306,7 +337,7 @@ New, in `SkillTextTests` above `test_template_formation_has_no_active_autonomy_k
 
 ## Verified
 
-On a scratch export of `6026101` with #334's change and all of the above applied: ruff F/E9 passes on `tests/test_factory.py`, and the full fake-`hc` suite (842 tests with the three new ones) has only the three failures an untouched export has, all from the export not being a Git checkout. Not run: the real-`hc` suite and the QA gate.
+On a scratch export of `6026101` with #334's change and all of the above applied: ruff F/E9 passes on `tests/test_factory.py`, and the full fake-`hc` suite (842 tests with the three new ones) has only the three failures an untouched export has, all from the export not being a Git checkout. That run includes the round 2 changes. Not run: the real-`hc` suite and the QA gate.
 
 ## Risks and gaps
 
