@@ -4049,12 +4049,15 @@ def cmd_say(args):
     if kind not in ("member", "operator") or not isinstance(sender, str) or not sender:
         refuse("run up first")
     operator = cfg.operator["name"]
-    if kind == "member" and sender not in cfg.members:
-        refuse(disabled_note(sender) if sender in cfg.disabled else f"@{sender} is no longer in factory.toml")
     if kind == "member":   # before anything else can refuse: a refused say still saves the session (§3)
+        disabled = sender in cfg.disabled
+        if sender not in cfg.members and not disabled:
+            refuse(f"@{sender} is no longer in factory.toml")
         warning = record_session(cfg, state, sender, me["address"], model=labels.get("factory.model"))
         if warning:
             print(warning, file=sys.stderr)
+        if disabled:
+            refuse(disabled_note(sender))
     names = list(dict.fromkeys(name.lstrip("@") for name in re.findall(r"[^,\s]+", " ".join(args.to))))
     try:
         view = team_view(hc, labels["factory.team"])
@@ -4781,7 +4784,7 @@ def _member_model(m):
 def record_session(cfg, state, member, term, environ=os.environ, model=None):
     """Called by say for a member: save the harness's session_env value when it should, with the model its
     terminal was launched with (its factory.model label). -> a warning or None."""
-    m = cfg.members[member]
+    m = cfg.members.get(member) or cfg.disabled[member]
     harness, t = m["harness"], TABLE[m["harness"]]
     value = environ.get(t["session_env"]) if t.get("session_env") else None
     if not value or not SESSION_VALUE.fullmatch(value):

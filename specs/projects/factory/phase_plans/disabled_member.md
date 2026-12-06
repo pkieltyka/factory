@@ -222,7 +222,7 @@ Notes on it:
 - **`Config`.** The operator-name check at the top of `__init__` still runs against every table, because the split comes after the validation loop.
 - **`selected_names(cfg, names, off=False)`.** Its callers are `cmd_check` (through `selected`), `cmd_up`, `cmd_brief`, `_brief_send_locked` and `cmd_down`. Only `cmd_down` passes `off=True`.
 - **`settle_launches`** also walks the disabled names, so `down NAME` (and any `up`) saves the conversation of a disabled member whose launch fact is still owed. It reads only the terminal's own label, never `cfg.members[name]`.
-- **`record_session`** is not called for a disabled sender: the refusal comes first, as it does for a deleted member.
+- **Review correction:** a disabled sender's `say` records its session before giving the refusal. Otherwise a member that has yet to report can lose its conversation on the disable, down and re-enable cycle. `record_session` uses the retained table. This supersedes the sender hunk above. No message is stored.
 - **`plan(cfg, name)`** now also answers for a disabled name. Its only caller with one is `Checker.check_worktree`, which needs the disabled member's branch and directory. Every other caller takes its names from `cfg.members` or from `selected_names`.
 - **`Checker.check_worktree`** walks the disabled tables too when it looks for another member's reservation. It only compares paths and branch names. The shared-pin exception two lines above is unchanged.
 - **`cmd_up` with every member disabled** returns before `state_for`, the lifecycle lock and the keeper: it only lists the team's terminals. `report_disabled_running` is shared with `_up`.

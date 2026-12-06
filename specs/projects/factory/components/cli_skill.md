@@ -62,7 +62,7 @@ Refusals exit 2 and print `nothing sent: <reason>`. A storage failure has the di
 | no `HC_TERMINAL_ID`, or the terminal has no team labels, or its kind is `operator-lost` | `run up first` |
 | the caller is the keeper | `the keeper cannot send` |
 | the caller is a member no longer configured | `NAME is no longer in factory.toml` |
-| the caller is a disabled member | `@NAME is disabled in factory.toml` with the flag and how to enable it |
+| the caller is a disabled member | `@NAME is disabled in factory.toml` with the flag and how to enable it. Capture its session ID before refusing. |
 | a recipient is a disabled member | the same refusal, naming the recipient |
 | a name is not the operator's or a configured member's | `NAME is not on the team (members: …)` |
 | a name is the sender | `choose another teammate as the recipient` |

@@ -4109,7 +4109,8 @@ class TeamCommandTests(TeamCase):
         self.assertEqual(code, 0, out + err)
         terms = self.member_terms()
         reviewer = terms["reviewer"]
-        factory.record_session(self.cfg, self.state_dir, "reviewer", reviewer, {"CODEX_THREAD_ID": "saved-review"})
+        entry = factory.saved_sessions(self.state_dir)[0]["reviewer"]
+        self.assertEqual((entry["how"], entry["value"]), ("new", None))
         members["reviewer"]["disabled"] = True
         self.env.write_brief(formation(members))
 
@@ -4135,8 +4136,11 @@ class TeamCommandTests(TeamCase):
                 else:
                     self.assertEqual(code, refusal + ".")   # SystemExit with a string reports exit 1
                 self.assertIn(refusal, str(code) + err)
-        self.assertEqual(self.say(reviewer, "operator", "message"), (2, "", f"nothing sent: {refusal}\n"))
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "saved-review"}):
+            self.assertEqual(self.say(reviewer, "operator", "message"), (2, "", f"nothing sent: {refusal}\n"))
         self.assertEqual(self.log.path.read_bytes(), before)
+        entry = factory.saved_sessions(self.state_dir)[0]["reviewer"]
+        self.assertEqual((entry["how"], entry["value"]), ("env", "saved-review"))
 
         wait = factory.wait_outcomes
 
