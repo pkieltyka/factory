@@ -12683,6 +12683,19 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("Ask for a path when the request names none.", prompts["designer"])
         self.assertIn("from operator or an architect", prompts["designer"])
 
+    def test_members_learn_the_review_request_flags(self):
+        """A member asking a reviewer directly is told the flags that let Factory check the branch at delivery."""
+        with Env(formation({name: CATALOG_MEMBERS[name] for name in ("lead-dev", "reviewer")})) as e:
+            prompts = {name: e.run("brief", name).stdout for name in ("lead-dev", "reviewer")}
+            say = e.run("say", "--help").stdout
+        for name, prompt in prompts.items():
+            self.assertIn("For a review request, add `--review-branch BRANCH --review-commit OID` to the send command,"
+                          " with your short local branch name and the full commit ID, so Factory warns the reviewer if"
+                          " the branch moved before delivery. When you push a new head, replace your outstanding"
+                          " request with `--replaces N` and the new commit.", prompt, name)
+        for flag in ("--review-branch BRANCH", "--review-commit OID", "--replaces"):
+            self.assertIn(flag, say)
+
     def test_every_role_has_the_same_four_parts(self):
         for path in sorted((factory.SKILL / "roles").glob("*.md")):
             _, body = factory.parse_role(path)
