@@ -15662,6 +15662,8 @@ class SkillTextTests(unittest.TestCase):
             self.assertIn(state, rows[step], step)
         self.assertIn("one ordinary review request to the reviewer and the tracker owner", rows["Build"])
         self.assertIn("The planning architect checks fit when present.", rows["Review"])
+        self.assertIn("Small fixes may skip planning; the rest of this step applies when there is a plan.",
+                      rows["Plan"])                                      # no plan, no plan commit to record
         self.assertIn("The operator, an architect or pm can commission the researcher", rows["Prepare"])
         pointers = {"researcher": "Prepare", "designer": "Prepare and Review", "architect": "Plan",
                     "lead-dev": "Build", "frontend-dev": "Build", "reviewer": "Review", "qa": "Review",
