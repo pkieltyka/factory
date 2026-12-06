@@ -6,20 +6,23 @@ status: draft
 
 Base `6026101` (master, v2.0.3). The role set goes from ten files to eight: architect, lead-dev, frontend-dev, designer, researcher, qa, pm, reviewer. This lands before #333 (setup) and #335 (workflow), which use these names.
 
+Round 2. The operator accepted the six choices below (message 346). architect-2's round 1 (messages 347 and 348) asked for three things, all folded in: how the operator keeps a researcher or designer stopped when a plain `up` starts everyone, an opening line of the standing instructions that agrees with choice 4, and a migration hint whose example loads.
+
 ## Decision
 
 - **Three role files are new or rewritten** (`researcher.md`, `qa.md`, `designer.md`), four are deleted (`product.md`, `backend-dev.md`, `qa-backend.md`, `qa-frontend.md`), and two get small edits (`frontend-dev.md`, `lead-dev.md`). Their full text is below: the role text is the product, so the builder copies it and invents none.
-- **`skill/scripts/factory.py` changes in three places**, about ten lines: the developer roles, a refusal that says what replaced a removed role, and one phrase of the read-only rule.
+- **`skill/scripts/factory.py` changes in four places**, about ten lines: the developer roles, a refusal that says what replaced a removed role, one phrase of the read-only rule, and a hint when a member writes to a teammate that is not running.
+- **`skill/templates/member-prompt.md` changes in one sentence**, so the standing instructions allow the jobs a role says a teammate may give.
 - **A role file holds the member's side of its work.** The common order of work and who hands what to whom is #335's, in the brief's Workflow table. #335 adds one pointer bullet to each of these eight files after this lands.
 
 ## Choices for the operator
 
 Each is my recommendation and is built into the text below. Say if you want one the other way.
 
-1. **A removed role is refused with what replaced it.** Today a formation naming `backend-dev` gets "no role 'backend-dev'; roles are [...]". The plan adds one sentence: "The backend-dev role was removed: use lead-dev, in a table named for it ([members.lead-dev], or [members.lead-dev-2] for a second one)". It is an error text, not a compatibility path: the member still does not load. The smaller form is no code at all and today's message.
+1. **A removed role is refused with what replaced it.** Today a formation naming `backend-dev` gets "no role 'backend-dev'; roles are [...]". The plan adds one sentence: "The backend-dev role was removed: use lead-dev, in a table named [members.lead-dev], or [members.lead-dev-2] with role = "lead-dev" for a second one". A test loads both tables. It is an error text, not a compatibility path: the member still does not load. The smaller form is no code at all and today's message.
 2. **lead-dev takes one bullet from backend-dev**: failure-path tests, safe migrations, and no secrets in logs. Without it those rules leave the team with the role.
 3. **researcher and designer are read-only**, like the reviewer. Their files are their job, so the read-only rule every such member gets changes from "a document {operator} asks you for" to "a document you are asked for": an architect or pm may be the one asking.
-4. **Who may give a job without the operator assigning it**: the operator or an architect for the designer; the operator, an architect or pm for the researcher. This follows #335's issue. The role says such a request "needs no other assignment", because the standing instructions otherwise allow only a review or advice from a teammate.
+4. **Who may give a job without the operator assigning it**: the operator or an architect for the designer; the operator, an architect or pm for the researcher. This follows #335's issue. The role says such a request "needs no other assignment", and the opening of the standing instructions now allows "a job your role says a teammate may give you" beside a review or advice.
 5. **qa writes repeatable acceptance scripts only when asked.** qa-frontend always did, qa-backend only when asked. The owner's qa tests as an end user would, so the lighter rule wins.
 6. **The researcher has no default folder.** The requester names the path, or the `spec` skill writes where it writes. The notes convention is one file per note with its own front matter, which a tree of subtopic files does not fit.
 
@@ -172,12 +175,21 @@ The other five are unchanged. `skill/harnesses.toml` names no role and does not 
 +                if role in REMOVED_ROLES:            # say what took its place (#334)
 +                    heir = REMOVED_ROLES[role]
 +                    gone = f". The {role} role was removed: " + (
-+                        f"use {heir}, in a table named for it ([members.{heir}], or [members.{heir}-2] for a second one)"
-+                        if heir else "the operator writes the criteria and checks acceptance")
++                        f'use {heir}, in a table named [members.{heir}], or [members.{heir}-2] with role = "{heir}"'
++                        " for a second one" if heir else "the operator writes the criteria and checks acceptance")
 +                raise SystemExit(f"member {name!r}: no role {role!r}; roles are {sorted(self.roles)}{gone}")
              if len(name) > 32 or not re.fullmatch(re.escape(role) + r"(-[1-9]\d*)?", name):  # names never change
                  raise SystemExit(f"{self.conf_file}: member {name!r} has role {role!r}. A role's first member is named"
                                   f" @{role}; more of that role are @{role}-2, @{role}-3, ... (32 characters at most)")
+@@ -4077,7 +4084,7 @@
+         if name == sender:
+             refuse("choose another teammate as the recipient")
+         if name != operator and view.state(name) == "not started":
+-            refuse(f"@{name} is not running")
++            refuse(f"@{name} is not running" + (f"; ask @{operator} to start it" if kind == "member" else ""))
+     try:
+         text, recorded = _say_payload(args, state, sender, kind == "member")
+     except ValueError as error:
 @@ -5102,7 +5109,7 @@
                         f" {operator} stages only task files and commits."])
      if m["readonly"]:
@@ -191,7 +203,17 @@ The other five are unchanged. `skill/harnesses.toml` names no role and does not 
 
 - `DEVELOPER_ROLES` decides who gets the reusable-worktree and "Stay in your worktree" rules (`plan`, `member_prompt`). Nothing else reads it.
 - The refusal is raised in `Config.__init__`, so every command that loads the formation gives it, for the table's name and for a `role =` key alike.
-- The last hunk also drops an `f` prefix that no longer has a placeholder (ruff F541).
+- The read-only hunk also drops an `f` prefix that no longer has a placeholder (ruff F541).
+- `cmd_say`: a member that writes to a teammate that was never started, or was stopped with `down`, is refused today with "@NAME is not running" and cannot fix that itself. It is now also told "ask @operator to start it". The operator's own refusal is unchanged. This is how an architect or pm with a job for a stopped researcher or designer learns what to do.
+
+## `skill/templates/member-prompt.md`
+
+```diff
+-A teammate's request for a review or advice needs none.
++A teammate's request for a review or advice needs none, and neither does a job your role says a teammate may give you.
+```
+
+#335 extends the line above this one (the recovery sentence), so the two changes are on neighbouring lines.
 
 ## Docs, in the same change
 
@@ -200,7 +222,12 @@ The other five are unchanged. `skill/harnesses.toml` names no role and does not 
 | `skill/references/cmd_setup.md` | The line "Frontend, designer and frontend QA need a real browser tool. Verify availability or ask before assigning browser work." becomes: "frontend-dev, designer and qa work through the product's real interface: a browser tool for a web app, the terminal for a CLI or TUI, a simulator or desktop tool for mobile and desktop. A researcher needs web search and page fetching. Verify the tool is available, or ask, before assigning that work." |
 | `skill/references/leading.md`, "Assign and coordinate" | "product writes criteria when present; otherwise you do." becomes "You write the criteria." |
 | `skill/references/leading.md`, "Review and integrate" | "QA verifies applicable criteria and retests fixes; product can check acceptance." becomes "qa verifies applicable criteria on the running product and retests fixes." And "Include acceptance browser scripts/tests and their documented run command when committing or merging browser work." becomes "Include acceptance scripts/tests and their documented run command when committing or merging UI work." |
-| `skill/references/leading.md`, last paragraph | After "Leave those members stopped until asked to bring them back." add: "Start a researcher or designer when its first job arrives and stop it between jobs with `factory.py down NAME`: `factory.py up NAME` resumes its conversation." |
+| `skill/references/leading.md`, last paragraph | After "Leave those members stopped until asked to bring them back." add: "`factory.py up` without names starts every enabled member. Leave a researcher or designer stopped until it has a job: start the others by name, run `factory.py up NAME` when its first job arrives, and send the job after its `ready` report. A teammate with a job for a stopped member asks you to start it. Stop it between jobs with `factory.py down NAME`: the next `up NAME` resumes its conversation." |
+| `skill/SKILL.md`, the bare `/factory` paragraph | "If no member runs, run `up`." becomes "If no member runs, run `up`, by name when a researcher or designer has no job (see Launch)." |
+| `skill/SKILL.md`, Launch | After "…sends briefs when members are ready." add: "Without names it starts every enabled member. To leave a researcher or designer stopped until its first job, name the others." |
+| `skill/references/cmd_setup.md`, end of "Write and validate" | "Then run `/factory up`." becomes "Then run `/factory up`. To leave a researcher or designer stopped until its first job, name the other members, for example `/factory up lead-dev reviewer`." |
+| `specs/projects/factory/components/cli_skill.md`, the `say` refusal table | The `not started` row's text becomes "`NAME is not running`; a member is also told `ask OPERATOR to start it`". |
+| `specs/projects/factory/functional_spec.md` §8 | "…refused with "@x is not running", as in v1." gets ", and a member is told to ask the operator to start it." |
 | `README.md`, "Real roles." | The list becomes "Architect, lead developer, frontend developer, designer, researcher, project manager, QA and reviewer." |
 
 Left for #333: the starting-points table in `cmd_setup.md`, `skill/templates/factory.toml`, `docs/README.md`'s starting-point paragraph and the README's model table. Left for #335: the Workflow table and the role pointers. The reports under `docs/qualification/` are records of past runs and keep the old names.
@@ -235,7 +262,7 @@ After that, `rg -w "product|backend-dev|qa-backend|qa-frontend" tests/test_facto
             self.assertNotIn("real browser", body, name)
 
     def test_a_removed_role_is_refused_with_what_replaced_it(self):
-        table = "use {0}, in a table named for it ([members.{0}], or [members.{0}-2] for a second one)"
+        table = 'use {0}, in a table named [members.{0}], or [members.{0}-2] with role = "{0}" for a second one'
         cases = {"backend-dev": table.format("lead-dev"), "qa-backend": table.format("qa"),
                  "qa-frontend": table.format("qa"), "product": "the operator writes the criteria and checks acceptance"}
         for role, hint in cases.items():
@@ -249,14 +276,22 @@ After that, `rg -w "product|backend-dev|qa-backend|qa-frontend" tests/test_facto
                                   result.stderr)
         with Env(team_brief('[members.wizard]\nharness = "claude"')) as e:
             self.assertNotIn("was removed", e.run("check", check=False).stderr)
+        for heir in ("lead-dev", "qa"):                                  # the tables the refusal names load
+            brief = team_brief(f'[members.{heir}]\nharness = "codex"\n[members.{heir}-2]\nrole = "{heir}"\nharness = "codex"')
+            with self.subTest(heir=heir), Env(brief) as e:
+                self.assertEqual(list(factory.Config(e.repo).members), [heir, heir + "-2"])
 
     def test_researcher_and_designer_take_jobs_from_their_requesters(self):
-        with Env(formation({name: CATALOG_MEMBERS[name] for name in ("researcher", "designer")})) as e:
-            prompts = {name: e.run("brief", name).stdout for name in ("researcher", "designer")}
+        names = ("researcher", "designer", "reviewer")
+        with Env(formation({name: CATALOG_MEMBERS[name] for name in names})) as e:
+            prompts = {name: e.run("brief", name).stdout for name in names}
         for name, prompt in prompts.items():
-            self.assertIn("Such a request needs no other assignment.", prompt, name)
+            self.assertIn("A teammate's request for a review or advice needs none, and neither does a job your role"
+                          " says a teammate may give you.", prompt, name)
             self.assertIn("or a document you are asked for.", prompt, name)      # read-only, and files are its job
             self.assertNotIn("{operator}", prompt, name)
+            self.assertEqual("Such a request needs no other assignment." in prompt, name != "reviewer", name)
+        self.assertIn("Review when operator or a developer asks.", prompts["reviewer"])
         self.assertIn("a question from operator, an architect or pm", prompts["researcher"])
         self.assertIn("(`/spec research`, or `$spec research` where skills start with `$`)", prompts["researcher"])
         self.assertIn("6. Stop at the size limit and say what is left.", prompts["researcher"])
@@ -266,23 +301,29 @@ After that, `rg -w "product|backend-dev|qa-backend|qa-frontend" tests/test_facto
 ```
 
 - The first pins the eight roles, what each launches with, the developer roles, and the owner's rule that the three UI roles are not browser-only.
-- The second covers all four removed names, as a table name and as a `role =` key, and that an unknown role gets no such sentence.
-- The third reads the rendered standing instructions, where `{operator}` is already the operator's name.
+- The second covers all four removed names, as a table name and as a `role =` key, that an unknown role gets no such sentence, and that the two tables the sentence names load.
+- The third reads the rendered standing instructions of the researcher, the designer and the reviewer, where `{operator}` is already the operator's name: the opening line, the read-only rule, and who may give each a job.
+
+### Two existing tests change with the text
+
+- `test_brief_preview_and_member_prompt`: the pinned opening ends "...needs none, and neither does a job your role says a teammate may give you."
+- `CliTests.test_say_refusals_never_store_or_deliver`: the operator's case pins the whole line, `"@reviewer is not running\n"`, and a new case has the member send to the stopped reviewer: `(member, ["reviewer", "--file", "missing.md"], "@reviewer is not running; ask @operator to start it\n")`.
 
 ## Steps
 
 1. The role files: add two, replace one, edit two, delete four.
-2. `factory.py`: the three hunks.
+2. `factory.py`: the four hunks, and the sentence in `member-prompt.md`.
 3. The fixtures, then the three new tests.
 4. The docs.
 5. The full suite on fake `hc` and with `FACTORY_TEST_HC=real`, ruff, and `python3 tests/qa.py run --fake`.
 
 ## Verified
 
-On a scratch export of `6026101` with all of the above applied: ruff F/E9 passes on `factory.py`, and the full fake-`hc` suite (839 tests with the three new ones) has only the three failures an untouched export has, all from the export not being a Git checkout. Not run: the real-`hc` suite and the QA gate.
+On a scratch export of `6026101` with all of the above applied: ruff F/E9 passes on `factory.py` and `tests/test_factory.py`, and the full fake-`hc` suite (839 tests with the three new ones) has only the three failures an untouched export has, all from the export not being a Git checkout. That run includes the round 2 changes. Not run: the real-`hc` suite and the QA gate.
 
 ## Risks and gaps
 
+- **A plain `up` still starts a researcher or designer.** Nothing in the code keeps one stopped: the operator names the members it starts, as the three guides now say. A flag for "start only when named" would be new behaviour, and nobody has asked for it.
 - **A formation that names a removed role stops loading**, for every command, `down` included. The owner edits `factory.toml` first. A member of that role still running is then outside the formation, and `down` names its terminal to stop, as for any removed table. This is the owner's "no compatibility shims".
 - **A renamed member is a new member**: `backend-dev` renamed `lead-dev-2` starts a new conversation, since saved conversations are kept by name.
 - **The role text is judged by reading**, not by a test: the tests pin the names, the frontmatter and a few key sentences. Whether a researcher or a designer does good work with this text shows only in use.
