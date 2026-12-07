@@ -15920,7 +15920,9 @@ class SkillTextTests(unittest.TestCase):
                      "Leave that pane untouched.",
                      "Set the one item aside, with the question, the options and your recommendation recorded on it; it"
                      " then takes no place in progress.",
-                     "Tell a member who asked, with `--reply-to N`, that its item is set aside.",
+                     "Tell the member who asked that its item is set aside for the owner.",
+                     "If it asked through Factory with `--needs-reply`, use `--reply-to N`. Otherwise send an ordinary"
+                     " `say` to the member.",
                      "Continue with independent work.",
                      "have the tracker owner close its item with the reason",
                      "each decision you made for the owner, and each item set aside with its question"):

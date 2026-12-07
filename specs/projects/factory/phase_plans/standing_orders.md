@@ -10,6 +10,8 @@ The change is skill text, three tests and four checklist rows. `skill/scripts/fa
 
 Approved by architect-2 at `02371b0` (message 549), with one note that is now in the trial by hand: the owner-reserved item comes first in the fixture.
 
+Review correction (messages 567 and 568). The limits paragraph and QA-103's text test tell the member its item is set aside for the owner using `--reply-to N` for a Factory `--needs-reply` request and an ordinary `say` otherwise.
+
 Round 2. It carries architect-2's round 1 (message 547): the order's item is a record that takes no place among the items in progress, and a set-aside item frees its place; the covered items are recorded by ID; a narrowing or revocation is obeyed at once; one sentence puts the order before every instruction to ask, tell or wait for a person, with pointers where an operator meets those instructions first; the trial by hand reads what the operator wrote and called, not its pane state. The operator accepted the five choices below in message 546.
 
 ## Decision
