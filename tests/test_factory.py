@@ -12119,11 +12119,19 @@ esac
             states[:] = ["idle"]                             # Claude Code denied it by itself after two minutes
             with self.assertRaisesRegex(live.NotRun, "timed out before the hold ended"):
                 answer()
-            self.assertEqual(typed, [])
+            self.assertEqual(typed, [("focus", "@lead-dev")])            # no key
             states[:] = ["blocked"]
+            typed.clear()
             answer()
             self.assertEqual(typed, [("focus", "@lead-dev"), ("keys", "enter")])
+            typed.clear()                                    # denied while the owner's focus moves: no key
+            lapsing = types.SimpleNamespace(keys=view.keys, focus=lambda pane: states.__setitem__(0, "idle"))
+            how, answer = live._held_member(team, lapsing, "t3", "claude")
+            with self.assertRaisesRegex(live.NotRun, "timed out before the hold ended"):
+                answer()
+            self.assertEqual(typed, [])
             team, calls = team_of("agy")
+            states[:] = ["blocked"]
             how, answer = live._held_member(team, view, "t3", "agy")
             states[:] = ["idle"]
             typed.clear()
@@ -12133,6 +12141,36 @@ esac
         self.assertIn("_prompt_lapsed(team, member)", inspect.getsource(live.case_5))
         self.assertIn("answer_by = time.monotonic() + ANSWER_WITHIN", inspect.getsource(live.case_5))
         self.assertLess(live.ANSWER_WITHIN + 15, 120)       # the answer lands before the two-minute denial
+
+        # Case 5: Claude Code denies the prompt, the queue drains and the action writes its receipt. The owner's Enter
+        # is not pressed, and the trial is not_run rather than judged as typed while blocked.
+        with tempfile.TemporaryDirectory() as directory, patch.object(live.time, "sleep", lambda s: None):
+            rows, run = [], types.SimpleNamespace(row=lambda *a, **k: rows.append((a, k)))
+            seen = iter(["blocked"])
+
+            def call(*a, **k):
+                if a[0] == "say" and "mktemp" not in a[2]:
+                    (pathlib.Path(directory) / "blocked").write_text("acted after the denial\n")
+                return 0, "message 4\n"
+            class Team(types.SimpleNamespace):
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+            team = Team(real=True, members={"lead-dev": "claude"}, adapter=live.RealAdapter(None),
+                        member=lambda name: "t3", call=call, state=lambda term: next(seen, "idle"),
+                        receipt=lambda name: pathlib.Path(directory) / name, until=lambda predicate, timeout: predicate())
+            box = types.SimpleNamespace(msgs={}, outcome=lambda ident, name: {"o": "queued", "why": "blocked"})
+            log = types.SimpleNamespace(read_box=lambda: ([], box))
+            typed.clear()
+            with patch.object(live, "_team_for", return_value=(team, None)), \
+                    patch.object(live, "_up", return_value=True), patch.object(live, "_rodeo", return_value=view), \
+                    patch.object(live, "factory_log", return_value=log):
+                live.case_5(run, "member", "claude", live.RealAdapter)
+        self.assertEqual(rows, [((5, "blocked", "member", "claude", "not_run", "a blocked member"),
+                                 {"reason": "the prompt timed out before the owner answered (last idle)"})])
+        self.assertNotIn(("keys", "enter"), typed)
 
         class Started(Exception):
             pass

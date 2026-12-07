@@ -4039,7 +4039,7 @@ def case_5(run, role, harness, adapter_class):
         view.keys("1")
         time.sleep(0.5)
         view.focus("@lead-dev")
-        if not typed_while_blocked and _prompt_lapsed(team, member):
+        if _prompt_lapsed(team, member):          # a receipt may then be the queue drained after the denial
             run.row(5, "blocked", role, harness, "not_run", "a blocked member",
                     reason=f"the prompt timed out before the owner answered (last {team.state(member)})")
             return
@@ -6045,9 +6045,9 @@ def _held_member(team, view, member, harness):
         return "held", lambda: team.call("release", "lead-dev", timeout=60)
 
     def answer():
-        if _prompt_lapsed(team, member):
-            raise NotRun("the prompt timed out before the hold ended")
         view.focus("@lead-dev")
+        if _prompt_lapsed(team, member):            # checked last, right before the key
+            raise NotRun("the prompt timed out before the hold ended")
         view.keys("enter")                          # the owner answers the prompt
 
     return "blocked", answer
