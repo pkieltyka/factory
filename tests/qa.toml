@@ -678,10 +678,10 @@ test = "StartMemberTests.test_a_members_own_disallowed_tools_takes_the_question_
 
 [[check]]
 id = "QA-100"
-rule = "Qualification asks only a member that can be blocked to block, in its own pane. A real Claude Code member cannot be: its case 5 is not_run with the reason, and case 11 holds it with Factory's own hold."
+rule = "Qualification blocks a real Claude Code member with an rm whose target is a command substitution, which prompts even at full, and has the owner ask any other member in its own pane; case 5's operator-role peer is omp."
 source = "#347"
 by = "unit"
-test = "QualifyFrameworkTests.test_only_a_member_that_can_be_blocked_is_asked_to_block"
+test = "QualifyFrameworkTests.test_each_member_is_blocked_the_way_its_harness_allows"
 
 # ---------------------------------------------------------------- Agent choices (observed: reported, never gating)
 

@@ -12073,51 +12073,74 @@ esac
         request = live.RealAdapter.blocked_request(None)
         self.assertRegex(request, r"\A[A-Za-z0-9 ,.'/-]+\Z")      # what rodeo can type key by key
 
-    def test_only_a_member_that_can_be_blocked_is_asked_to_block(self):
-        """#347, QA-100: a real Claude Code member has no question tool, and the command tried at full drew no
-        permission prompt. Case 5 records not_run with the reason before any team starts, and case 11 holds it with
-        Factory's own hold. Any other real member is asked by the owner, in its own pane; an operator's peer is omp."""
+    def test_each_member_is_blocked_the_way_its_harness_allows(self):
+        """#347, QA-100: a real Claude Code member has no question tool (#329), so cases 5 and 11 send it an rm whose
+        target is a command substitution, which Claude Code asks about even at full. Any other real member is asked
+        by the owner in its own pane, and a fake one by say. An operator's peer in case 5 is omp. The owner's Enter
+        is skipped once Claude Code has denied the prompt by itself."""
         import live
         typed = []
         view = types.SimpleNamespace(keys=lambda *k: typed.append(("keys", *k)),
                                      type=lambda t: typed.append(("type", t)),
                                      focus=lambda pane: typed.append(("focus", pane)))
+        states = []
 
-        def team_of(harness, real=True, state="idle"):
+        def team_of(harness, real=True):
             calls = []
-            return types.SimpleNamespace(real=real, members={"lead-dev": harness}, state=lambda term: state,
-                                         adapter=types.SimpleNamespace(blocked_request=lambda: "ask me"),
-                                         call=lambda *a, **k: calls.append(a) or (0, "held: 0 messages"),
+            adapter = live.RealAdapter(None) if real else live.FixtureAdapter(None)
+            return types.SimpleNamespace(real=real, members={"lead-dev": harness}, adapter=adapter,
+                                         state=lambda term: states[0], receipt=lambda name: pathlib.Path("/r/prompt"),
+                                         call=lambda *a, **k: calls.append(a) or (0, "message 4"),
                                          until=lambda predicate, timeout: predicate()), calls
-        reason = live.unblockable(team_of("claude")[0])
-        self.assertIn("no question tool (#329)", reason)
-        self.assertIn("ran without a permission prompt (2ff01f8, #347)", reason)
-        for harness in ("codex", "omp", "agy", "pi", "opencode"):
-            self.assertIsNone(live.unblockable(team_of(harness)[0]), harness)
-        self.assertIsNone(live.unblockable(team_of("claude", real=False)[0]))      # a fake member blocks once
+        request = live.RealAdapter(None).permission_request(pathlib.Path("/r/prompt"), "tok")
+        self.assertIn(' rm -rf "$(mktemp -d)" && echo tok >> /r/prompt ', request)
+        self.assertNotIn("sh -c", request)                  # the sh -c form ran without a prompt at full (2ff01f8)
 
-        rows, run = [], types.SimpleNamespace(row=lambda *a, **k: rows.append((a, k)))
-        team, calls = team_of("claude")                     # no context manager: case 5 must not start it
-        with patch.object(live, "_team_for", return_value=(team, None)) as team_for:
-            live.case_5(run, "member", "claude", live.RealAdapter)
-            live.case_5(run, "operator", "codex", live.RealAdapter)
-        self.assertEqual(rows, [((5, "blocked", role, harness, "not_run", "a blocked member"),
-                                 {"reason": f"@lead-dev cannot be blocked: {reason}"})
-                                for role, harness in (("member", "claude"), ("operator", "codex"))])
-        self.assertEqual(calls, [])
-        self.assertEqual([c.kwargs["peer"] for c in team_for.call_args_list], [None, "omp"])  # omp blocks (QA-059)
-        self.assertIn('_ask(team, "member", team.adapter.blocked_request(), view)',   # any other member: the owner
-                      inspect.getsource(live.case_5))
-
-        how, release = live._held_member(team, view, "t3", "claude")
-        self.assertEqual((how, [c[:2] for c in calls], typed), ("held", [("cancel", "lead-dev")], []))
-        release()
-        self.assertEqual(calls[-1], ("release", "lead-dev"))
-        team, calls = team_of("agy", state="blocked")
         with patch.object(live.time, "sleep", lambda s: None):
+            team, calls = team_of("claude")
+            live._block(team, view)
+            self.assertEqual((len(calls), typed), (1, []))
+            self.assertEqual(calls[0][:2], ("say", "lead-dev"))
+            self.assertIn('rm -rf "$(mktemp -d)" && echo ', calls[0][2])
+            for harness in ("agy", "omp", "opencode", "pi", "codex"):
+                team, calls = team_of(harness)
+                live._block(team, view)
+                self.assertEqual((calls, typed[-2:]), ([], [("type", live.RealAdapter.blocked_request(None)),
+                                                            ("keys", "enter")]), harness)
+            team, calls = team_of("claude", real=False)
+            live._block(team, view)
+            self.assertEqual(calls, [("say", "lead-dev", "FAKE: blocks_once")])
+
+            typed.clear()
+            team, calls = team_of("claude")
+            states[:] = ["blocked"]
+            how, answer = live._held_member(team, view, "t3", "claude")
+            self.assertEqual((how, [c[:2] for c in calls]), ("blocked", [("say", "lead-dev")]))
+            states[:] = ["idle"]                             # Claude Code denied it by itself after two minutes
+            with self.assertRaisesRegex(live.NotRun, "timed out before the hold ended"):
+                answer()
+            self.assertEqual(typed, [])
+            states[:] = ["blocked"]
+            answer()
+            self.assertEqual(typed, [("focus", "@lead-dev"), ("keys", "enter")])
+            team, calls = team_of("agy")
             how, answer = live._held_member(team, view, "t3", "agy")
-        self.assertEqual((how, calls), ("blocked", []))
-        self.assertEqual(typed[-3:], [("focus", "@lead-dev"), ("type", "ask me"), ("keys", "enter")])
+            states[:] = ["idle"]
+            typed.clear()
+            answer()                                         # only Claude Code's prompt times out
+            self.assertEqual((how, typed), ("blocked", [("focus", "@lead-dev"), ("keys", "enter")]))
+        self.assertIn("_block(team, view)", inspect.getsource(live.case_5))
+        self.assertIn("_prompt_lapsed(team, member)", inspect.getsource(live.case_5))
+        self.assertIn("answer_by = time.monotonic() + ANSWER_WITHIN", inspect.getsource(live.case_5))
+        self.assertLess(live.ANSWER_WITHIN + 15, 120)       # the answer lands before the two-minute denial
+
+        class Started(Exception):
+            pass
+        with patch.object(live, "_team_for", side_effect=Started) as team_for:
+            for role in ("member", "operator"):
+                with self.assertRaises(Started):
+                    live.case_5(None, role, "claude", live.RealAdapter)
+        self.assertEqual([c.kwargs["peer"] for c in team_for.call_args_list], [None, "omp"])  # omp blocks (QA-059)
 
     def test_the_handoff_judge_refuses_polling_and_an_earlier_note(self):
         """phase_10.md §2's negative controls: an operator that keeps working after the assignment, a quiet note

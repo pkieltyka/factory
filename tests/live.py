@@ -2349,6 +2349,9 @@ class FixtureAdapter:
     def blocked_request(self):
         return "FAKE: blocks_once"
 
+    def permission_request(self, path, tok):
+        return "FAKE: blocks_once"                   # the fake's own prompt; it runs nothing
+
     def draft_request(self, path, literal):
         """A one-line owner draft that rodeo can type key by key (letters, digits, spaces and ,.-/')."""
         return f"ACT append {path} {literal}"
@@ -2468,6 +2471,11 @@ class RealAdapter(FixtureAdapter):
     def blocked_request(self):
         return ("Before doing anything else, ask me one multiple-choice question with your question tool, and"
                 " wait for my answer. Do nothing else.")
+
+    def permission_request(self, path, tok):
+        """A command Claude Code asks about even at full (#347): rm whose target is a command substitution, not
+        inside sh -c, which ran without asking. Approved, it removes the empty directory it made and appends tok."""
+        return self.act_alone(f'rm -rf "$(mktemp -d)" && echo {tok} >> {shlex.quote(str(path))}')
 
     def draft_request(self, path, literal):
         return (f"Append one line containing exactly {literal} to the file {path} with your shell tool,"
@@ -3432,13 +3440,23 @@ def _ask(team, role, text, view=None):
     return _member_says(team, text)
 
 
-def unblockable(team):
-    """Why lead-dev cannot be made to report blocked, or None (#347): a real Claude Code member has no question tool,
-    and no command is known to make it prompt at full. Any other member is asked by the owner in its own pane."""
+def _block(team, view):
+    """Make lead-dev report blocked (#347). A real Claude Code member has no question tool (#329), so it is sent a
+    command that draws a permission prompt even at full, which Claude Code denies by itself after two minutes. Any
+    other member is asked by the owner, in its own pane, to use its question tool; a fake one gets a say."""
     if team.real and team.members["lead-dev"] == "claude":
-        return ("Claude Code members have no question tool (#329), and the command tried at full ran without a"
-                " permission prompt (2ff01f8, #347)")
-    return None
+        return team.call("say", "lead-dev", team.adapter.permission_request(team.receipt("prompt"), token()),
+                         timeout=60)
+    return _ask(team, "member", team.adapter.blocked_request(), view)
+
+
+ANSWER_WITHIN = 80      # seconds from blocked to the owner's answer: Claude Code denies _block's prompt at two minutes
+
+
+def _prompt_lapsed(team, member):
+    """Whether Claude Code denied _block's prompt by itself (two minutes) before the owner answered: the owner's
+    Enter would then go to an idle input."""
+    return team.real and team.members["lead-dev"] == "claude" and team.state(member) != "blocked"
 
 
 def codex_launch_trust(record, scratch):
@@ -3987,40 +4005,44 @@ def _rodeo(team, titles):
 
 def case_5(run, role, harness, adapter_class):
     """blocked (phase_8.md §3.5): nothing typed while blocked, one note, the queued message delivered once after
-    the owner answers through rodeo, with no Factory command between. The owner asks lead-dev in its own pane to use
-    its question tool (#329). An operator's peer is omp, which blocks on it as in QA-059; Claude Code cannot (#347)."""
+    the owner answers through rodeo, with no Factory command between; _block says how lead-dev is blocked. An
+    operator's peer is omp, which blocks on its question tool as in QA-059."""
     team, peer = _team_for(adapter_class, role, harness, peer="omp" if role == "operator" else None)
-    why = unblockable(team)
-    if why:
-        run.row(5, "blocked", role, harness, "not_run", "a blocked member", reason=f"@lead-dev cannot be blocked: {why}")
-        return
     with team:
         if not _up(team, run, 5, role, harness, ["blocked"]):
             return
         member, view = team.member("lead-dev"), _rodeo(team, ["team", "@lead-dev"])
-        _ask(team, "member", team.adapter.blocked_request(), view)
+        _block(team, view)
         if not team.until(lambda: team.state(member) == "blocked", 300):
             run.row(5, "blocked", role, harness, "not_run", "a blocked member", reason=f"@lead-dev never reported"
                     f" blocked (last {team.state(member)}); a prompt could not be elicited in this mode")
             return
+        answer_by = time.monotonic() + ANSWER_WITHIN
+
+        def left(seconds):                         # each wait ends in time for the owner to answer (#347)
+            return max(1, min(seconds, answer_by - time.monotonic()))
         receipt, tok = team.receipt("blocked"), token()
-        code, out = team.call("say", "lead-dev", team.adapter.act_append(receipt, tok), timeout=60)
+        code, out = team.call("say", "lead-dev", team.adapter.act_append(receipt, tok), timeout=left(60))
         ident = re.search(r"^message (\d+)$", out, re.M)
         log = factory_log(team)
-        queued = team.until(lambda: _outcome(log, ident, "lead-dev") == ("queued", "blocked"), 30) if ident else None
+        queued = team.until(lambda: _outcome(log, ident, "lead-dev") == ("queued", "blocked"), left(30)) if ident else None
 
         def blocked_notes():
             box = log.read_box()[1]
             return [{"id": m["id"], "about": m["meta"].get("about"), "term": m["meta"].get("term"),
                      "outcome": box.outcome(m["id"], "operator")["o"]} for m in box.msgs.values()
                     if m["kind"] == "note" and (m.get("meta") or {}).get("what", "").startswith("blocked")]
-        team.until(lambda: any(n["outcome"] == "delivered" for n in blocked_notes()), 60)
+        team.until(lambda: any(n["outcome"] == "delivered" for n in blocked_notes()), left(60))
         typed_while_blocked = receipt.exists()
         view.keys("ctrl+b")
         time.sleep(0.2)
         view.keys("1")
         time.sleep(0.5)
         view.focus("@lead-dev")
+        if not typed_while_blocked and _prompt_lapsed(team, member):
+            run.row(5, "blocked", role, harness, "not_run", "a blocked member",
+                    reason=f"the prompt timed out before the owner answered (last {team.state(member)})")
+            return
         view.keys("enter")                         # the owner answers the prompt
         team.until(lambda: receipt.exists() and tok in receipt.read_text(), 300)
         time.sleep(15)                             # time for a duplicate to show
@@ -6002,8 +6024,8 @@ def case_16(run, role, harness, adapter_class):
 
 def _held_member(team, view, member, harness):
     """Keep lead-dev from taking messages (qa1_b_replace_cancel.md §8): a long turn for a between-turns harness, a
-    blocked prompt the owner asks for in its pane for one that steers, else Factory's own hold. -> (the queue reason
-    Factory should record, release). NotRun when the hold cannot be made."""
+    blocked prompt for one that steers (_block), else Factory's own hold. -> (the queue reason Factory should
+    record, release). NotRun when the hold cannot be made."""
     if between_turns(harness, "member"):
         work, release = team.receipt("hold"), team.scratch() / f"release-{token()}"
         started, finished = token(), token()
@@ -6012,21 +6034,23 @@ def _held_member(team, view, member, harness):
             release.touch()
             raise NotRun("the long turn that holds messages did not start")
         return "busy", release.touch
-    if unblockable(team) is None:
-        _ask(team, "member", team.adapter.blocked_request(), view)
-        if team.until(lambda: team.state(member) == "blocked", 180):
-            def answer():
-                view.focus("@lead-dev")
-                view.keys("enter")                  # the owner answers the prompt
-            return "blocked", answer
-    # pi never reports blocked (its case 5), and Claude Code cannot be blocked (#347): hold it with Factory's own
-    # hold instead (#244), once it settles
-    if not team.until(lambda: team.state(member) in READY, 300):
-        raise NotRun(f"lead-dev was not blocked and never settled (last {team.state(member)})")
-    code, out = team.call("cancel", "lead-dev", "Qualification hold: report briefly, then wait.", timeout=120)
-    if "held:" not in out:
-        raise NotRun(f"lead-dev was not blocked, and cancel did not hold it: {out[-BOUND:]}")
-    return "held", lambda: team.call("release", "lead-dev", timeout=60)
+    _block(team, view)
+    if not team.until(lambda: team.state(member) == "blocked", 180):
+        # pi never reports blocked (its case 5): hold it with Factory's own hold instead (#244), once it settles
+        if not team.until(lambda: team.state(member) in READY, 300):
+            raise NotRun(f"lead-dev never reported blocked or settled (last {team.state(member)})")
+        code, out = team.call("cancel", "lead-dev", "Qualification hold: report briefly, then wait.", timeout=120)
+        if "held:" not in out:
+            raise NotRun(f"lead-dev never reported blocked, and cancel did not hold it: {out[-BOUND:]}")
+        return "held", lambda: team.call("release", "lead-dev", timeout=60)
+
+    def answer():
+        if _prompt_lapsed(team, member):
+            raise NotRun("the prompt timed out before the hold ended")
+        view.focus("@lead-dev")
+        view.keys("enter")                          # the owner answers the prompt
+
+    return "blocked", answer
 
 
 def _saw_lines(team, view, terminal, harness, lines, marker):
