@@ -3872,7 +3872,7 @@ def _case_7_pending_restart(run, role, harness, adapter_class):
         one_note = role == "operator" or len(notes_after_restart) == 1 == len(notes_before)
         held = (bool(gone) and bool(new) and new != old and not typed and one_note and queued_before and queued_after
                 and all((f or ("",))[0] == "delivered" for f in finals))
-        driver = [int(m.group(1)) for m in (first, second) if m]
+        driver = [int(m.group(1)) if m else None for m in (first, second)]
         interjected = _interjections(log.read_box()[1], recipient, driver)
         proof = {"keeper_replaced": bool(new) and new != old, "typed_while_blocked": typed, "counts": counts,
                  "queued_blocked_before_kill": queued_before, "queued_after_restart": queued_after,
@@ -3886,28 +3886,34 @@ def _case_7_pending_restart(run, role, harness, adapter_class):
 
 
 def _interjections(box, recipient, driver):
-    """IDs of committed says to recipient, not the driver's, that Factory delivered in the same input as the driver's
-    queued work: the same terminal and turn as one of its delivered copies. The QA team's own words then reached the
-    recipient with the work (QA-059 at 0c24285: the operator's stand-by arrived with both act_appends, and neither
-    was done). One queued, dropped or delivered in another input proves nothing."""
+    """For each of the driver's stored IDs (None for one never stored), the IDs of committed says to recipient, not
+    the driver's, that Factory delivered in that ID's own input: the same terminal and turn as its delivered copy.
+    The QA team's own words then reached the recipient with that work (QA-059 at 0c24285: the operator's stand-by
+    arrived with both act_appends, and neither was done). One queued, dropped or delivered in another input proves
+    nothing, and neither does one that shared only another ID's input."""
     def delivery(ident):
         outcome = box.outcome(ident, recipient)
         turn = outcome.get("turn")
         return (outcome.get("term"), turn) if outcome.get("o") == "delivered" and type(turn) is int else None
-    inputs = {delivery(ident) for ident in driver} - {None}
-    return [ident for ident, msg in sorted(box.msgs.items()) if msg.get("kind") == "say" and ident not in driver
-            and recipient in (msg.get("to") or []) and delivery(ident) in inputs]
+    stored = {ident for ident in driver if ident is not None}
+    foreign = [(ident, delivery(ident)) for ident, msg in sorted(box.msgs.items()) if msg.get("kind") == "say"
+               and ident not in stored and recipient in (msg.get("to") or [])]
+    inputs = [delivery(ident) if ident is not None else None for ident in driver]
+    return [[ident for ident, got in foreign if got is not None and got == own] if own else [] for own in inputs]
 
 
 def judge_pending_restart(held, counts, interjected):
-    """(status, reason) for case 7 pending-restart. Pass needs Factory's part (held) and each stored ID acted on
-    once. Short counts after another QA agent's say reached the recipient with the work prove nothing about
-    Factory: not_run. Anything else is a fail."""
+    """(status, reason) for case 7 pending-restart; interjected is _interjections' list, in the order of counts.
+    Pass needs Factory's part (held) and each stored ID acted on once. When every ID left undone had another QA
+    agent's say delivered in its own input, and none was repeated, the shortfall proves nothing about Factory:
+    not_run. Anything else is a fail."""
     if held and counts == [1, 1]:
         return "pass", None
-    if held and interjected and all(c <= 1 for c in counts):
-        return "not_run", (f"another QA agent's message ({', '.join(map(str, interjected))}) reached the recipient"
-                           f" with the queued work, which was then done {counts} times")
+    undone = [i for i, count in enumerate(counts) if count == 0]
+    if held and undone and all(c <= 1 for c in counts) and all(interjected[i] for i in undone):
+        found = sorted({ident for i in undone for ident in interjected[i]})
+        return "not_run", (f"another QA agent's message ({', '.join(map(str, found))}) reached the recipient in the"
+                           f" same input as each queued item left undone; counts {counts}")
     return "fail", "see proof"
 
 
