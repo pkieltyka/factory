@@ -12256,19 +12256,36 @@ esac
 
     def test_another_agents_message_with_the_queued_work_leaves_the_restart_row_not_run(self):
         """QA-059 at 0c24285: the QA operator's own stand-by reached the omp member in one input with both queued
-        act_appends, and neither was done. Factory's part held, so short counts after such a say are not_run; a
-        pass still needs each stored ID acted on once, and a broken hold or a repeat is still a fail."""
+        act_appends, and neither was done. Factory's part held, so short counts after such a say, delivered in the
+        work's own input, are not_run; one queued, dropped or delivered in another input counts for nothing. A pass
+        still needs each stored ID acted on once, and a broken hold or a repeat is still a fail."""
         import live
-        def msg(ident, sender, to, kind="say"):
-            return {"t": "msg", "id": ident, "from": sender, "to": to, "kind": kind}
-        records = [msg(1, "operator", ["lead-dev"], "brief"), msg(2, "lead-dev", ["operator"]),
-                   msg(3, "operator", ["lead-dev"]), msg(4, "factory", ["operator"], "note"),
-                   msg(5, "operator", ["lead-dev"]), {"t": "out", "id": 5, "to": "lead-dev", "o": "queued"},
-                   msg(6, "operator", ["lead-dev"]), msg(7, "operator", ["lead-dev", "reviewer"]),
-                   msg(8, "lead-dev", ["operator"]), msg(9, "factory", ["lead-dev"], "note")]
-        self.assertEqual(live._interjections(records, "lead-dev", [5, 6]), [7])   # 3 came before the driver's first
-        self.assertEqual(live._interjections(records, "operator", [5, 6]), [8])
-        self.assertEqual(live._interjections(records, "lead-dev", []), [])
+        def msg(sender, to, kind="say"):
+            return {"from": sender, "to": to, "kind": kind}
+        msgs = {1: msg("operator", ["lead-dev"], "brief"), 2: msg("lead-dev", ["operator"]),
+                3: msg("factory", ["operator"], "note"), 4: msg("operator", ["lead-dev"]),
+                5: msg("operator", ["lead-dev"]),
+                6: msg("operator", ["lead-dev"]),                      # the stand-by, in the work's input
+                7: msg("operator", ["lead-dev"]),                      # queued, never delivered
+                8: msg("operator", ["lead-dev"]),                      # dropped
+                9: msg("operator", ["lead-dev"]),                      # delivered after the work, in a later input
+                10: msg("operator", ["lead-dev"]),                     # the same turn number on another terminal
+                11: msg("factory", ["lead-dev"], "note"),              # not a say
+                12: msg("lead-dev", ["operator"])}                     # to someone else
+        delivered = {"o": "delivered", "term": "t3", "turn": 4}
+        outcomes = {(4, "lead-dev"): delivered, (5, "lead-dev"): delivered, (6, "lead-dev"): delivered,
+                    (7, "lead-dev"): {"o": "queued", "why": "blocked"}, (8, "lead-dev"): {"o": "dropped", "term": "t3", "turn": 4},
+                    (9, "lead-dev"): {**delivered, "turn": 5}, (10, "lead-dev"): {**delivered, "term": "t5"},
+                    (11, "lead-dev"): delivered, (12, "operator"): {**delivered, "term": "t1"}}
+        box = types.SimpleNamespace(msgs=msgs, outcome=lambda ident, to: outcomes.get((ident, to),
+                                                                                    {"o": "queued", "why": "waiting"}))
+        self.assertEqual(live._interjections(box, "lead-dev", [4, 5]), [6])
+        self.assertEqual(live._interjections(box, "lead-dev", [5]), [4, 6])     # any foreign say in that input
+        outcomes[(6, "lead-dev")] = {**delivered, "turn": 5}
+        self.assertEqual(live._interjections(box, "lead-dev", [4, 5]), [])      # its own input: proves nothing
+        outcomes[(4, "lead-dev")] = outcomes[(5, "lead-dev")] = {"o": "queued", "why": "blocked"}
+        self.assertEqual(live._interjections(box, "lead-dev", [4, 5]), [])      # the work never delivered
+        self.assertEqual(live._interjections(box, "operator", []), [])
         judge = live.judge_pending_restart
         self.assertEqual(judge(True, [1, 1], [7]), ("pass", None))
         self.assertEqual(judge(True, [1, 1], []), ("pass", None))
@@ -12280,7 +12297,7 @@ esac
                                           (False, [1, 1], [])):
             self.assertEqual(judge(held, counts, interjected), ("fail", "see proof"), (held, counts, interjected))
         source = inspect.getsource(live._case_7_pending_restart)
-        self.assertIn("interjected = _interjections(log.read_box()[0], recipient, driver)", source)
+        self.assertIn("interjected = _interjections(log.read_box()[1], recipient, driver)", source)
         self.assertIn('"interjected": interjected', source)
         self.assertIn("status, reason = judge_pending_restart(held, counts, interjected)", source)
 

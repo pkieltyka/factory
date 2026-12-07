@@ -3873,7 +3873,7 @@ def _case_7_pending_restart(run, role, harness, adapter_class):
         held = (bool(gone) and bool(new) and new != old and not typed and one_note and queued_before and queued_after
                 and all((f or ("",))[0] == "delivered" for f in finals))
         driver = [int(m.group(1)) for m in (first, second) if m]
-        interjected = _interjections(log.read_box()[0], recipient, driver)
+        interjected = _interjections(log.read_box()[1], recipient, driver)
         proof = {"keeper_replaced": bool(new) and new != old, "typed_while_blocked": typed, "counts": counts,
                  "queued_blocked_before_kill": queued_before, "queued_after_restart": queued_after,
                  "final_outcomes": finals, "notes": {"before": len(notes_before), "after": len(notes_after_restart)}
@@ -3885,12 +3885,18 @@ def _case_7_pending_restart(run, role, harness, adapter_class):
                 " answer, and one note for the episode", proof=proof, reason=reason)
 
 
-def _interjections(records, recipient, driver):
-    """IDs of says to recipient logged after the driver's first that are not the driver's own: the QA team's own
-    words, which Factory may deliver in one input with the queued work (QA-059 at 0c24285: the operator's stand-by
-    arrived with both act_appends, and neither was done)."""
-    return [r["id"] for r in records if r.get("t") == "msg" and r.get("kind") == "say" and driver
-            and r["id"] > min(driver) and r["id"] not in driver and recipient in (r.get("to") or [])]
+def _interjections(box, recipient, driver):
+    """IDs of committed says to recipient, not the driver's, that Factory delivered in the same input as the driver's
+    queued work: the same terminal and turn as one of its delivered copies. The QA team's own words then reached the
+    recipient with the work (QA-059 at 0c24285: the operator's stand-by arrived with both act_appends, and neither
+    was done). One queued, dropped or delivered in another input proves nothing."""
+    def delivery(ident):
+        outcome = box.outcome(ident, recipient)
+        turn = outcome.get("turn")
+        return (outcome.get("term"), turn) if outcome.get("o") == "delivered" and type(turn) is int else None
+    inputs = {delivery(ident) for ident in driver} - {None}
+    return [ident for ident, msg in sorted(box.msgs.items()) if msg.get("kind") == "say" and ident not in driver
+            and recipient in (msg.get("to") or []) and delivery(ident) in inputs]
 
 
 def judge_pending_restart(held, counts, interjected):
