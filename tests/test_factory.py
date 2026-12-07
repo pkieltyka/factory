@@ -12191,6 +12191,7 @@ esac
         typed = adapter.blocked_request("omp", in_pane=True)
         self.assertIn("Call your ask tool now", typed)
         self.assertIn("I am the user, typing this in your own pane", typed)
+        self.assertIn("which colour I prefer, red or blue", typed)   # about no task: no stand-by from the operator
         self.assertRegex(typed, r"\A[A-Za-z0-9 ,.'/-]+\Z")      # what rodeo can type key by key
         said = adapter.blocked_request("omp")                   # an omp operator gets it from a member's say
         self.assertIn("ask tool", said)
@@ -12252,6 +12253,36 @@ esac
         self.assertEqual(args[:5], (7, "pending-restart", "member", "omp", "not_run"))
         self.assertEqual(kwargs["reason"], "the lead-dev never reported blocked, asked again if it settled (last done)")
         self.assertEqual(kwargs["proof"], {"screen_tail": tail})
+
+    def test_another_agents_message_with_the_queued_work_leaves_the_restart_row_not_run(self):
+        """QA-059 at 0c24285: the QA operator's own stand-by reached the omp member in one input with both queued
+        act_appends, and neither was done. Factory's part held, so short counts after such a say are not_run; a
+        pass still needs each stored ID acted on once, and a broken hold or a repeat is still a fail."""
+        import live
+        def msg(ident, sender, to, kind="say"):
+            return {"t": "msg", "id": ident, "from": sender, "to": to, "kind": kind}
+        records = [msg(1, "operator", ["lead-dev"], "brief"), msg(2, "lead-dev", ["operator"]),
+                   msg(3, "operator", ["lead-dev"]), msg(4, "factory", ["operator"], "note"),
+                   msg(5, "operator", ["lead-dev"]), {"t": "out", "id": 5, "to": "lead-dev", "o": "queued"},
+                   msg(6, "operator", ["lead-dev"]), msg(7, "operator", ["lead-dev", "reviewer"]),
+                   msg(8, "lead-dev", ["operator"]), msg(9, "factory", ["lead-dev"], "note")]
+        self.assertEqual(live._interjections(records, "lead-dev", [5, 6]), [7])   # 3 came before the driver's first
+        self.assertEqual(live._interjections(records, "operator", [5, 6]), [8])
+        self.assertEqual(live._interjections(records, "lead-dev", []), [])
+        judge = live.judge_pending_restart
+        self.assertEqual(judge(True, [1, 1], [7]), ("pass", None))
+        self.assertEqual(judge(True, [1, 1], []), ("pass", None))
+        for counts in ([0, 0], [1, 0], [0, 1]):
+            status, reason = judge(True, counts, [7])
+            self.assertEqual(status, "not_run", counts)
+            self.assertIn("message (7) reached the recipient", reason)
+        for held, counts, interjected in ((True, [0, 0], []), (False, [0, 0], [7]), (True, [2, 1], [7]),
+                                          (False, [1, 1], [])):
+            self.assertEqual(judge(held, counts, interjected), ("fail", "see proof"), (held, counts, interjected))
+        source = inspect.getsource(live._case_7_pending_restart)
+        self.assertIn("interjected = _interjections(log.read_box()[0], recipient, driver)", source)
+        self.assertIn('"interjected": interjected', source)
+        self.assertIn("status, reason = judge_pending_restart(held, counts, interjected)", source)
 
     def test_the_handoff_judge_refuses_polling_and_an_earlier_note(self):
         """phase_10.md §2's negative controls: an operator that keeps working after the assignment, a quiet note
