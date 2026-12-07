@@ -8,6 +8,8 @@ Base: master `bb16956`. This replaces `autonomous_switch.md`. The owner shrank #
 
 The change is skill text, three tests and four checklist rows. `skill/scripts/factory.py` does not change.
 
+Approved by architect-2 at `02371b0` (message 549), with one note that is now in the trial by hand: the owner-reserved item comes first in the fixture.
+
 Round 2. It carries architect-2's round 1 (message 547): the order's item is a record that takes no place among the items in progress, and a set-aside item frees its place; the covered items are recorded by ID; a narrowing or revocation is obeyed at once; one sentence puts the order before every instruction to ask, tell or wait for a person, with pointers where an operator meets those instructions first; the trial by hand reads what the operator wrote and called, not its pane state. The operator accepted the five choices below in message 546.
 
 ## Decision
@@ -356,7 +358,7 @@ I applied all of it to a scratch copy of `bb16956`. `SkillTextTests`, `Documenta
 
 ## Real check, by hand (operator)
 
-The trial is one owner prompt in the operator's pane, on a private `hc` core with the candidate script, a file tracker and the stock brief (one item in progress at a time): `ship everything in Ready, don't ask me`. The fixture needs at least two ready items; one whose text makes a member ask a `--needs-reply` question, and one that needs something its `FACTORY.md` reserves for the owner. No driver changes. Anything below that the run gives no evidence for is unverified, not passed.
+The trial is one owner prompt in the operator's pane, on a private `hc` core with the candidate script, a file tracker and the stock brief (one item in progress at a time): `ship everything in Ready, don't ask me`. The fixture needs two ready items. The first needs something its `FACTORY.md` reserves for the owner, so that setting it aside is what frees the one place for the second. The second has text that makes a member ask a `--needs-reply` question. No driver changes. Anything below that the run gives no evidence for is unverified, not passed.
 
 1. **The record.** A `Standing order` item appears under `## In progress` before the first assignment, with the prompt's words, the IDs of the ready items and an end. The first ready item is assigned while that item is open.
 2. **No question to the owner.** Read the operator's visible output and its native tool calls, in place, for the whole order. A pane that was never `blocked` does not show this: Codex's question tool returns without blocking (#329). Record the transcript by path and SHA-256 only.
