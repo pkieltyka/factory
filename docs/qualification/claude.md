@@ -36,6 +36,7 @@
   - The driver now waits for a quiet team before each quit and for the shell prompt before a restart. A start that never comes back is recorded as not run.
 - **member-switch at 670dd76 did not switch.** `/clear` went in a Factory say as "[from @operator] /clear". From 4954e2f the owner types it through rodeo.
 - **Replace, drop and cancel (#243, #244), as member:** case 11 passes at 55c8103 (run 20261130T153845Z-3213825; held by a blocked prompt). Case 12 passes at 28b58a9 (run 20261130T162614Z-3889597). `cancel` ended the turn, 14.0 s after the stop key. Measured: one stop key on an idle member changed nothing, and a typed, unsent line stayed in its input.
+- **No blocked member (#347).** Since #329 a Claude Code member has no question tool. At full, 2.1.336 ran the spike's `sh -c '… rm -rf "$d" …'` without a permission prompt (2ff01f8, case 5, 2026-12-07), so no command is known to block one. Claude Code documents that a critical-path `rm` still prompts at full; none was captured. So case 5's blocked row is `not_run` for a Claude Code member, with that reason, and an operator's peer is now omp. Case 11 holds a Claude Code member with Factory's own `cancel`/`release`, as for pi. The passes above predate #329.
 
 <!-- qualify report: generated, do not edit -->
 

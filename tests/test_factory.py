@@ -12073,6 +12073,52 @@ esac
         request = live.RealAdapter.blocked_request(None)
         self.assertRegex(request, r"\A[A-Za-z0-9 ,.'/-]+\Z")      # what rodeo can type key by key
 
+    def test_only_a_member_that_can_be_blocked_is_asked_to_block(self):
+        """#347, QA-100: a real Claude Code member has no question tool, and the command tried at full drew no
+        permission prompt. Case 5 records not_run with the reason before any team starts, and case 11 holds it with
+        Factory's own hold. Any other real member is asked by the owner, in its own pane; an operator's peer is omp."""
+        import live
+        typed = []
+        view = types.SimpleNamespace(keys=lambda *k: typed.append(("keys", *k)),
+                                     type=lambda t: typed.append(("type", t)),
+                                     focus=lambda pane: typed.append(("focus", pane)))
+
+        def team_of(harness, real=True, state="idle"):
+            calls = []
+            return types.SimpleNamespace(real=real, members={"lead-dev": harness}, state=lambda term: state,
+                                         adapter=types.SimpleNamespace(blocked_request=lambda: "ask me"),
+                                         call=lambda *a, **k: calls.append(a) or (0, "held: 0 messages"),
+                                         until=lambda predicate, timeout: predicate()), calls
+        reason = live.unblockable(team_of("claude")[0])
+        self.assertIn("no question tool (#329)", reason)
+        self.assertIn("ran without a permission prompt (2ff01f8, #347)", reason)
+        for harness in ("codex", "omp", "agy", "pi", "opencode"):
+            self.assertIsNone(live.unblockable(team_of(harness)[0]), harness)
+        self.assertIsNone(live.unblockable(team_of("claude", real=False)[0]))      # a fake member blocks once
+
+        rows, run = [], types.SimpleNamespace(row=lambda *a, **k: rows.append((a, k)))
+        team, calls = team_of("claude")                     # no context manager: case 5 must not start it
+        with patch.object(live, "_team_for", return_value=(team, None)) as team_for:
+            live.case_5(run, "member", "claude", live.RealAdapter)
+            live.case_5(run, "operator", "codex", live.RealAdapter)
+        self.assertEqual(rows, [((5, "blocked", role, harness, "not_run", "a blocked member"),
+                                 {"reason": f"@lead-dev cannot be blocked: {reason}"})
+                                for role, harness in (("member", "claude"), ("operator", "codex"))])
+        self.assertEqual(calls, [])
+        self.assertEqual([c.kwargs["peer"] for c in team_for.call_args_list], [None, "omp"])  # omp blocks (QA-059)
+        self.assertIn('_ask(team, "member", team.adapter.blocked_request(), view)',   # any other member: the owner
+                      inspect.getsource(live.case_5))
+
+        how, release = live._held_member(team, view, "t3", "claude")
+        self.assertEqual((how, [c[:2] for c in calls], typed), ("held", [("cancel", "lead-dev")], []))
+        release()
+        self.assertEqual(calls[-1], ("release", "lead-dev"))
+        team, calls = team_of("agy", state="blocked")
+        with patch.object(live.time, "sleep", lambda s: None):
+            how, answer = live._held_member(team, view, "t3", "agy")
+        self.assertEqual((how, calls), ("blocked", []))
+        self.assertEqual(typed[-3:], [("focus", "@lead-dev"), ("type", "ask me"), ("keys", "enter")])
+
     def test_the_handoff_judge_refuses_polling_and_an_earlier_note(self):
         """phase_10.md §2's negative controls: an operator that keeps working after the assignment, a quiet note
         from before it, one to another terminal or before the turn ended."""

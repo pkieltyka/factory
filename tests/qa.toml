@@ -676,6 +676,13 @@ source = "#329, the operator"
 by = "unit"
 test = "StartMemberTests.test_a_members_own_disallowed_tools_takes_the_question_tool_too"
 
+[[check]]
+id = "QA-100"
+rule = "Qualification asks only a member that can be blocked to block, in its own pane. A real Claude Code member cannot be: its case 5 is not_run with the reason, and case 11 holds it with Factory's own hold."
+source = "#347"
+by = "unit"
+test = "QualifyFrameworkTests.test_only_a_member_that_can_be_blocked_is_asked_to_block"
+
 # ---------------------------------------------------------------- Agent choices (observed: reported, never gating)
 
 [[check]]
