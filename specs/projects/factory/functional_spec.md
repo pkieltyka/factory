@@ -120,7 +120,9 @@ A member gets its standing instructions through its harness's instruction channe
 
 `worktree = true` gives developers and architects a stable linked checkout starting on `<user>/<member>`. Typically the operator assigns a fresh branch and full base commit for each developer ticket. Factory verifies the registered path belongs to the team repository and is on a local branch. Relaunch accepts dirty work in that checkout so the member can recover it. A string `worktree = "<branch>"` pins its branch.
 
-Before switching in place, the developer confirms a clean tree and no active Git operation. The worktree path, bootstrap ref, terminal, conversation and message delivery stay in place. A worktree developer can push only their assigned ticket branch without force and open its PR against the integration branch. The operator handles merges. The [leading guide](../../../skill/references/leading.md#clean-up-a-worktree-or-ticket-branch) describes owner-authorized cleanup.
+Before switching in place, the developer confirms a clean tree and no active Git operation. The worktree path, bootstrap ref, terminal, conversation and message delivery stay in place. A worktree developer can push only their assigned ticket branch without force and open its PR against the integration branch. The operator handles merges.
+
+Configured worktrees, including those of disabled members, stay across tickets and `down`, and a member never removes its own. Any other worktree has its path and purpose recorded on a ticket when it is created, and its creator reports the branch or detached HEAD, full commit ID and release at handoff. After the merge the operator removes it without asking the owner, once everyone has released it and the checks in the [leading guide](../../../skill/references/leading.md#clean-up-a-worktree-or-ticket-branch) pass. Unrecorded worktrees and branch deletion stay the owner's decisions. This is guidance: Factory has no cleanup command.
 
 ## 7. Layout and teams
 
