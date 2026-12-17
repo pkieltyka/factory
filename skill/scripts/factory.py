@@ -580,23 +580,37 @@ def run_probe(argv, env=None, hide=()):
 
 
 def listed_models(output):
-    """provider/model ids from a harness's model listing: pi prints a `provider model ...` table, omp a box
-    table under a `provider (N)` heading, opencode one provider/model per line."""
-    out, style, provider = [], None, None
+    """provider/model ids from a harness's model listing: pi prints a `provider model ...` table, omp prints
+    `{"models": [...]}` with `--json`, opencode one provider/model per line."""
+    stripped = output.strip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(stripped)
+        except ValueError:
+            return []
+        models = data.get("models") if isinstance(data, dict) else None
+        if not isinstance(models, list):
+            return []
+        out = []
+        for entry in models:
+            if not isinstance(entry, dict):
+                continue
+            selector = entry.get("selector")
+            if isinstance(selector, str) and "/" in selector:
+                out.append(selector)
+            elif (isinstance(entry.get("provider"), str) and entry["provider"]
+                  and isinstance(entry.get("id"), str) and entry["id"]):
+                out.append(f"{entry['provider']}/{entry['id']}")
+        return out
+    out, style = [], None
     for line in output.splitlines():
         toks = line.split()
         if not toks:
             continue
-        heading = re.fullmatch(r"(\S+) \(\d+\)", line.strip())
-        if heading:
-            style, provider = "omp", heading.group(1)
-        elif toks[0].lower() == "provider" and len(toks) > 1 and toks[1].lower() == "model":
+        if toks[0].lower() == "provider" and len(toks) > 1 and toks[1].lower() == "model":
             style = "pi"
         elif style == "pi" and len(toks) >= 2:
             out.append(f"{toks[0]}/{toks[1]}")
-        elif style == "omp":
-            if toks[0] == "│" and len(toks) > 1 and toks[1] != "model":
-                out.append(f"{provider}/{toks[1]}")
         elif style is None:
             out += [t.strip(",") for t in toks if "/" in t]
     return out
@@ -4588,10 +4602,12 @@ def argv_codex(m, prompt_file, sess):
 
 # ---- pi and omp (omp keeps pi's flags and session format)
 def model_pi(checker, model, harness):
-    query = model.rsplit("/", 1)[-1]
-    argv = ["pi", "--list-models", query] if harness == "pi" else ["omp", "models", query]
-    env = {"PI_OFFLINE": "1"} if harness == "pi" else None
-    listed = listed_models(checker.probe((harness, query), lambda: run_probe(argv, env)))
+    if harness == "omp":
+        listed = listed_models(checker.probe("omp-models", lambda: run_probe(["omp", "models", "--json"])))
+    else:
+        query = model.rsplit("/", 1)[-1]
+        listed = listed_models(checker.probe(("pi", query),
+                                             lambda: run_probe(["pi", "--list-models", query], {"PI_OFFLINE": "1"})))
     return resolve_listed(model, listed, harness), TABLE[harness]["thinking"]
 
 

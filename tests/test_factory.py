@@ -1086,23 +1086,14 @@ FAKE_PI = textwrap.dedent(r'''
         print(f"{p}  {m}  1M  64K  yes  no")
 ''').lstrip()
 
-# omp prints one box table per provider.
+# omp prints {"models": [...]} with --json.
 FAKE_OMP = textwrap.dedent(r'''
     #!/usr/bin/env python3
-    import collections, os, sys
+    import json, os, sys
+    if sys.argv[1:] != ["models", "--json"]:
+        sys.exit(2)
     rows = [l.split() for l in os.environ.get("FAKE_MODELS", "").splitlines() if l.strip()]
-    q = sys.argv[-1].lower()
-    by = collections.defaultdict(list)
-    for p, m in rows:
-        if q in m.lower():
-            by[p].append(m)
-    if not by:
-        print(f'No models matching "{q}"'); sys.exit(0)
-    for p, ms in by.items():
-        print(f"{p} ({len(ms)})\n┌───┬───┐\n│ model │ context │\n├───┼───┤")
-        for m in ms:
-            print(f"│ {m} │ 1M │")
-        print("└───┴───┘")
+    print(json.dumps({"models": [{"provider": p, "id": m, "selector": f"{p}/{m}"} for p, m in rows]}))
 ''').lstrip()
 
 FAKE_OPENCODE = textwrap.dedent(r'''
@@ -11560,7 +11551,7 @@ class QualifyFrameworkTests(unittest.TestCase):
 printf '%s\\n' "$*" >> {shlex.quote(str(calls))}
 case "$1" in
   --version) echo 'omp fixture' ;;
-  models) cat {shlex.quote(str(catalog))} ;;
+  models) [ "$2" = --json ] || exit 2; cat {shlex.quote(str(catalog))} ;;
   -p)
     reply=$(cat {shlex.quote(str(reply))})
     case "$reply" in
@@ -11585,19 +11576,24 @@ esac
             return record
 
         self.enterContext(patch.dict(live.CASE_FUNCTIONS, {2: trial(2), 7: trial(7)}))
+        def omp_json(*pairs):
+            return json.dumps({"models": [{"provider": p, "id": m, "selector": f"{p}/{m}"} for p, m in pairs]})
+
         default = live.harness_table()["omp"]["models"][0]
         provider, _, model = default.partition("/")
         other = "openai-codex/gpt-6-luna"
-        listing = "openai-codex (1)\n│ gpt-6-luna │ 100K │\n"
-        with_default = listing + f"{provider} (1)\n│ {model} │ 100K │\n"
+        base = [("openai-codex", "gpt-6-luna")]
+        listing = omp_json(*base)
+        with_default = omp_json(*base, (provider, model))
         fallback = f"openrouter/{default}"
-        with_suffix = listing + f"openrouter (1)\n│ {default} │ 100K │\n"
-        ambiguous = with_suffix + f"other-provider (1)\n│ {default} │ 100K │\n"
+        with_suffix = omp_json(*base, ("openrouter", default))
+        ambiguous = omp_json(*base, ("openrouter", default), ("other-provider", default))
+        ambiguous_with_default = omp_json(*base, ("openrouter", default), ("other-provider", default), (provider, model))
         scenarios = [
             ("", with_default, default, "READY", "pass"),
             ("", with_suffix, fallback, "READY", "pass"),
             ("", ambiguous, None, "", "not_run"),
-            ("", ambiguous + with_default, default, "READY", "pass"),
+            ("", ambiguous_with_default, default, "READY", "pass"),
             (other, listing, other, "READY", "pass"),
             (other, listing, other, "  Ready.  ", "pass"),
             ("gpt-6-luna", listing, other, "READY", "pass"),
@@ -11628,7 +11624,7 @@ esac
                 if probed:
                     self.assertEqual(commands.pop(1).split()[:8], [
                         "-p", "--model", probed, "--no-session", "--no-tools", "--no-skills", "--no-extensions", "--no-prewalk"])
-                self.assertEqual(commands, ["models", "--version"])
+                self.assertEqual(commands, ["models --json", "--version"])
                 self.assertEqual(invoked, [] if outcome == "not_run" else [2, 7])
                 self.assertEqual(code, {"pass": 0, "fail": 1, "not_run": 2}[outcome])
                 self.assertEqual({row["status"] for row in evidence["rows"]}, {outcome})
@@ -13183,10 +13179,15 @@ class ListingTests(unittest.TestCase):
         self.assertEqual(factory.listed_models(pi), ["openrouter/z-ai/glm-5.3", "pax-vllm/nvidia/Q"])
         self.assertEqual(factory.listed_models("openrouter/z-ai/glm-5.3\nollama/qwen3:8b\n"),
                          ["openrouter/z-ai/glm-5.3", "ollama/qwen3:8b"])
-        omp = ("openrouter (2)\n┌──────┬─────┐\n│ model              │ context │\n├─────┼─────┤\n"
-               "│ z-ai/glm-5.3       │      1M │\n│ z-ai/glm-5.3-flash │      1M │\n└─────┴─────┘\n"
-               "ollama (1)\n┌─────┬─────┐\n│ model    │ context │\n├─────┼─────┤\n│ qwen3:8b │    128K │\n└─────┴─────┘\n")
-        self.assertEqual(factory.listed_models(omp), ["openrouter/z-ai/glm-5.3", "openrouter/z-ai/glm-5.3-flash", "ollama/qwen3:8b"])
+        omp = json.dumps({"models": [
+            {"provider": "openai-codex", "id": "gpt-6-luna", "selector": "openai-codex/gpt-6-luna"},
+            {"provider": "openrouter", "id": "z-ai/glm-5.3", "selector": "openrouter/z-ai/glm-5.3"},
+            {"provider": "ollama", "id": "qwen3:8b"},
+        ]})
+        self.assertEqual(factory.listed_models(omp),
+                         ["openai-codex/gpt-6-luna", "openrouter/z-ai/glm-5.3", "ollama/qwen3:8b"])
+        self.assertEqual(factory.listed_models('{"models": []}'), [])
+        self.assertEqual(factory.listed_models("{not json"), [])
 
 
 class E2EFixtureTests(unittest.TestCase):
