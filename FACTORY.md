@@ -42,6 +42,7 @@ The team works through the ready items on its own. The owner sets direction; the
 - Consult an architect before changing a shared interface, the brief or formation format, or the shape of SKILL.md and references/. Its plans are advice; the operator decides.
 - Independent items may be in progress at the same time, each with its own writer in its own worktree. The architects agree any shared interface first, and whichever merges second rebases onto the first. In a shared checkout only one task writes at a time.
 - For a developer using `worktree = true`, the operator assigns a ticket branch name and full base commit. The developer confirms a clean tree and no Git operation in progress, then runs `git switch --no-track --no-overwrite-ignore -c <branch> <base-sha>` in their worktree and verifies the branch and HEAD.
+- Disposable ignored outputs, which may go when a recorded extra worktree is removed: `__pycache__/` and `.ruff_cache/`.
 - Every member reports to whoever assigned its work when it finishes, is blocked, or needs a decision. A member that is rate-limited or stuck says so; the operator reassigns.
 
 ## Pull requests

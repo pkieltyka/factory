@@ -110,11 +110,20 @@ They commit and request review of the exact ticket head. After approval, they ma
 
 ### Clean up a worktree or ticket branch
 
-On the owner's request, identify the directory, branch and exact head. Read the worktree's head with `git -C <path> rev-parse HEAD`, or read the branch's head with `git rev-parse --verify refs/heads/<branch>`. Use the tracker and team status to confirm that no assignment, agent, shell or job still uses it. Before deleting a branch, confirm with `git worktree list --porcelain` that no checkout has it checked out. Before removing a worktree, inspect staged, unstaged, untracked and ignored files with `git status --porcelain=v1 --untracked-files=all --ignored --ignore-submodules=none` there. Keep it if anything is in use, dirty or uncertain.
+Leave configured worktrees in place: `worktree = true`, pinned ones, and those of disabled members. Remove any other worktree without asking the owner only when a ticket recorded its exact path and purpose at its creation, that ticket has merged, and everyone using it has released it. Record your own the same way. Otherwise the owner decides, by name.
 
-With `git for-each-ref --contains <head>`, check that a ref you will keep reaches the exact head. Alternatively, verify that the forge records a merged PR covering that exact reviewed head. `git branch --merged` only checks ancestry and can miss squash merges. To retain the individual commits after a squash, keep their head under a durable ref.
+Work from outside the worktree and outside any agent sandbox, which can hide processes and paths. Keep the worktree if a check fails or is unclear:
 
-Once the checks pass, use `git worktree remove <path>` without force. Local or remote branch deletion is a separate owner decision. Use normal removal and leave the branch in place if Git refuses it.
+1. `git worktree list --porcelain` prints that exact path, not `locked`, and it is neither the main checkout nor a configured worktree.
+2. No live pane, shell or job works there or below it. Git does not check this.
+3. There (`git -C <path>`), `git status` shows no operation in progress, and `git status --porcelain=v1 --untracked-files=all --ignored --ignore-submodules=none` lists only ignored outputs that `FACTORY.md` names as disposable. Git deletes ignored files without warning: any other entry, even an empty file or a link, keeps the worktree.
+4. Just before removal, its branch (or detached HEAD) and full commit ID still match the release. If either changed, get a fresh release. Keep the branch; for a detached HEAD, `git for-each-ref --contains <head>` must print a ref you will keep.
+
+Then run `git worktree remove <path>`, never with `--force` and never `rm -rf`. If Git refuses, stop.
+
+`git worktree prune` clears every registration whose directory is missing. Preview it with `--dry-run --verbose`. Prune only when each one was recorded and released, or named by the owner, its path is really gone and a ref you will keep reaches its commit.
+
+Deleting a branch, local or remote, is a separate owner decision. First confirm that its exact tip is the head of a pull request merged into the intended repository and base, and that the merge commit is on that base; `git branch --merged` misses squash merges. Confirm that no worktree has the branch checked out. Use ordinary deletion, and keep the branch if Git refuses.
 
 ## Autonomous operation
 

@@ -1825,6 +1825,46 @@ class WorktreeTests(unittest.TestCase):
             self.assertNotEqual(e2e.git(e.repo, "show-ref", "--verify", "--quiet", "refs/heads/ada/new-ticket",
                                       check=False).returncode, 0)
 
+    def test_a_member_records_and_releases_an_extra_worktree(self):
+        """#366: every member, in its own worktree, a pinned one or the shared checkout, is told to have an extra
+        worktree recorded, to release it at handoff, and to leave its removal to the operator."""
+        with Env(team_brief(self.BRIEF), git=True) as e:
+            for name in ("lead-dev", "lead-dev-2", "reviewer"):
+                with self.subTest(name=name):
+                    self.assertIn(
+                        "- If you add a worktree to this repository, send its exact path and purpose at once to pm when"
+                        " present, otherwise operator, to record on the ticket. In your handoff, report its branch or"
+                        " detached HEAD, its full commit ID and that you have released it. operator removes it. Never"
+                        " remove your own configured worktree.\n", e.run("brief", name).stdout)
+
+    def test_the_cleanup_check_shows_what_git_removes_without_warning(self):
+        """#366: an unforced remove refuses an untracked file and deletes ignored ones, so the guide's status command
+        must list each of those. Removal keeps the branch and the member's own worktree."""
+        guide = (factory.SKILL / "references/leading.md").read_text()
+        status = (*self.PORCELAIN[:3], "--ignored", self.PORCELAIN[3])
+        self.assertIn("`git " + " ".join(status) + "`", guide)
+        with Env(self.REUSABLE, git=True) as e:
+            _, _, own = self.checkout(e)
+            (e.repo / ".git/info/exclude").write_text("__pycache__/\nlocal.env\nempty\nlink\n")
+            extra = e.root / "extra"
+            e2e.git(e.repo, "worktree", "add", "-b", "ada/extra", str(extra))
+            head = self.commit(extra, "work in the extra worktree")
+            (extra / "__pycache__").mkdir()
+            for name in ("__pycache__/m.pyc", "empty"):
+                (extra / name).touch()
+            (extra / "local.env").write_text("a real setting\n")
+            (extra / "link").symlink_to(e.repo)
+            (extra / "new").write_text("untracked\n")
+            self.assertEqual(sorted(e2e.git(extra, *status).stdout.splitlines()),
+                             ["!! __pycache__/m.pyc", "!! empty", "!! link", "!! local.env", "?? new"])
+            self.assertNotEqual(e2e.git(e.repo, "worktree", "remove", str(extra), check=False).returncode, 0)
+            self.assertTrue((extra / "local.env").exists())
+            (extra / "new").unlink()
+            e2e.git(e.repo, "worktree", "remove", str(extra))
+            self.assertFalse(extra.exists())
+            self.assertEqual(e2e.git(e.repo, "rev-parse", "refs/heads/ada/extra").stdout.strip(), head)
+            self.assertTrue(own.is_dir())
+
     def test_check_rejects_unregistered_or_wrong_branch_directory(self):
         for existing in ("directory", "wrong-branch"):
             with self.subTest(existing=existing), Env(git=True) as e:
@@ -16002,6 +16042,38 @@ class SkillTextTests(unittest.TestCase):
         for text in ("`.git/info/exclude`", "which every worktree reads", "never stage them, and do not delete one",
                      "placeholder visible in other worktrees", "stays hidden until you stage it with `git add -f`"):
             self.assertIn(text, line)
+
+    def test_an_extra_worktree_goes_only_when_recorded_released_and_checked(self):
+        """#366, the owner: the operator removes a recorded extra worktree after the merge without asking. Configured
+        worktrees stay, and unrecorded ones and branches are the owner's decisions."""
+        references = factory.SKILL / "references"
+        section = (references / "leading.md").read_text().split("\n### Clean up a worktree or ticket branch\n", 1)[1]
+        section = section.split("\n## ", 1)[0]
+        said = ["Leave configured worktrees in place: `worktree = true`, pinned ones, and those of disabled members.",
+                "without asking the owner only when a ticket recorded its exact path and purpose at its creation, that"
+                " ticket has merged, and everyone using it has released it.",
+                "Otherwise the owner decides, by name.",
+                "outside any agent sandbox, which can hide processes and paths.",
+                "Keep the worktree if a check fails or is unclear:",
+                "neither the main checkout nor a configured worktree.",
+                "No live pane, shell or job works there or below it.",
+                "There (`git -C <path>`), `git status` shows no operation in progress",
+                "lists only ignored outputs that `FACTORY.md` names as disposable.",
+                "any other entry, even an empty file or a link, keeps the worktree.",
+                "Just before removal, its branch (or detached HEAD) and full commit ID still match the release. If either"
+                " changed, get a fresh release.",
+                "`git for-each-ref --contains <head>` must print a ref you will keep.",
+                "Then run `git worktree remove <path>`, never with `--force` and never `rm -rf`. If Git refuses, stop.",
+                "Preview it with `--dry-run --verbose`.",
+                "Deleting a branch, local or remote, is a separate owner decision.",
+                "that the merge commit is on that base;",
+                "Confirm that no worktree has the branch checked out. Use ordinary deletion, and keep the branch if Git"
+                " refuses."]
+        self.assertEqual(sorted(said, key=section.index), said)
+        merge = next(line for line in (references / "pull-requests.md").read_text().splitlines()
+                     if line.startswith("- **Merge:**"))
+        self.assertIn("have the ticket closed and [clean up the extra worktrees]"
+                      "(leading.md#clean-up-a-worktree-or-ticket-branch) recorded on it.", merge)
 
     def test_bring_up_alone_starts_no_new_work(self):
         """#295: a request only to bring the team up resumes work in progress and starts nothing else, and work
