@@ -6512,7 +6512,7 @@ def omp_model_problem(model):
         options = dict(cwd=work, env=qa_environ(os.environ), stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, timeout=OMP_PROBE_TIMEOUT, check=True)
         try:
-            result = subprocess.run(["omp", "models"], **options)
+            result = subprocess.run(["omp", "models", "--json"], **options)
             resolved = module.resolve_listed(model, module.listed_models(result.stdout), "omp")
         except (OSError, subprocess.SubprocessError):
             return f"omp could not list its available models. {hint}"
