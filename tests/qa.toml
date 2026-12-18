@@ -645,6 +645,13 @@ by = "unit"
 test = "WorktreeTests.test_the_cleanup_check_shows_what_git_removes_without_warning"
 
 [[check]]
+id = "QA-117"
+rule = "Both agy presets launch with --mode auto and session-only trustedWorkspaces. Full sets session toolPermission to always-proceed and guarded omits toolPermission."
+source = "PR #368"
+by = "unit"
+test = "UpTests.test_agy_model_variants_and_session_permissions"
+
+[[check]]
 id = "QA-101"
 rule = "The skill has the operator record an owner's order not to ask them as a tracker item, with its words, item IDs and end, that takes no place among the items in progress, and carry on from that item after compaction, a restart or a bare /factory."
 source = "#350"
@@ -885,3 +892,10 @@ rule = "A real Codex operator on gpt-6.2-sol at high, and a real Claude Code ope
 source = "#361; on 3c71b48 Claude Code passed all eight points and Codex missed two (QA-112, QA-113)"
 by = "unexercised"
 why = "a fresh setup needs an owner answering in the operator's pane, which no driver does; the operator runs both by hand on a private core"
+
+[[check]]
+id = "QA-118"
+rule = "On a private core, an agy member in Auto can send Factory messages and commit in its worktree without approval prompts at full. At guarded it honors the saved toolPermission and explicit Allow, Ask and Deny rules, and can reach hc and Factory's state and restart the keeper (functional spec §10 item 9)."
+source = "PR #368"
+by = "unexercised"
+why = "needs real agy 1.6.0 members with controlled saved policies on a private core"

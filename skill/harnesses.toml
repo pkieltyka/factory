@@ -24,8 +24,10 @@
 #                (keeper.md §5), or status shows it for an operator
 #   member_args  flags only a member's launch gets. The operator's harness is the owner's own: Factory never
 #                launches or configures it, and nothing here applies to it
-#   [x.permissions]  native flags per permission level. `full` (default) never stops for approval and adds no
-#                sandbox. `guarded` keeps the harness's own guard; Claude Code, Codex and agy have one.
+#   [x.permissions]  native flags per permission level. `full` (default) assumes a safe machine.
+#                `guarded` keeps the harness guard for Claude Code and Codex.
+#                For agy, `guarded` runs `--mode auto` with your saved agy permissions.
+#                Check your saved `toolPermission` if you need prompts. A saved `always-proceed` can still auto-approve.
 
 [claude]
 label = "Claude Code"
@@ -124,10 +126,9 @@ session_follow = false   # LC-12 not shown yet
 dialogs = [["Do you trust the contents of this project?", []]]   # a fallback: LC-7 trusts the member's folder per launch
 after_trust = "compare agy's trustedWorkspaces with the backup and restore missing entries, keeping the new entry. See [the Launch guide](https://github.com/pkieltyka/factory/blob/master/docs/getting-started.md#launch)."
 
-# full: agy's Auto mode with session-only always-proceed (never stops for approval).
-# guarded: agy's Auto mode without session toolPermission — the owner's saved Tool Permission
-# and allow, ask and deny rules stay in force (a saved always-proceed overrides Auto mode;
-# request-review or strict preserves owner approval boundaries).
+# agy 1.6.0: both presets request Auto. full sets toolPermission to always-proceed for the session.
+# guarded omits session toolPermission, leaving saved toolPermission and allow/ask/deny rules in force.
+# Check the saved toolPermission if you need prompts. See the setup guide for Auto's limits.
 [agy.permissions]
 full = ["--mode", "auto", "--settings", '{"toolPermission":"always-proceed"}']
 guarded = ["--mode", "auto"]
