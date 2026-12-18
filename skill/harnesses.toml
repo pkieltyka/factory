@@ -25,7 +25,7 @@
 #   member_args  flags only a member's launch gets. The operator's harness is the owner's own: Factory never
 #                launches or configures it, and nothing here applies to it
 #   [x.permissions]  native flags per permission level. `full` (default) never stops for approval and adds no
-#                sandbox. `guarded` keeps the harness's own guard; only Claude Code and Codex have one.
+#                sandbox. `guarded` keeps the harness's own guard; Claude Code, Codex and agy have one.
 
 [claude]
 label = "Claude Code"
@@ -124,6 +124,10 @@ session_follow = false   # LC-12 not shown yet
 dialogs = [["Do you trust the contents of this project?", []]]   # a fallback: LC-7 trusts the member's folder per launch
 after_trust = "compare agy's trustedWorkspaces with the backup and restore missing entries, keeping the new entry. See [the Launch guide](https://github.com/pkieltyka/factory/blob/master/docs/getting-started.md#launch)."
 
-[agy.permissions]   # Factory has no guarded mode for agy. Both levels use the same flags.
-full = ["--mode", "accept-edits", "--settings", '{"toolPermission":"always-proceed"}']
-guarded = ["--mode", "accept-edits", "--settings", '{"toolPermission":"always-proceed"}']
+# full: agy's Auto mode with session-only always-proceed (never stops for approval).
+# guarded: agy's Auto mode without session toolPermission — the owner's saved Tool Permission
+# and allow, ask and deny rules stay in force (a saved always-proceed overrides Auto mode;
+# request-review or strict preserves owner approval boundaries).
+[agy.permissions]
+full = ["--mode", "auto", "--settings", '{"toolPermission":"always-proceed"}']
+guarded = ["--mode", "auto"]
