@@ -1728,12 +1728,12 @@ def lc7():
         before = stamps(roots)
         result["settings_roots_present"] = [r for r in roots if os.path.exists(r)]
         base = folder(qa, "agy-baseline")
-        h = Harness(qa, "agy", ["--mode", "accept-edits", "--settings", '{"toolPermission":"always-proceed"}'], base)
+        h = Harness(qa, "agy", ["--mode", "auto", "--settings", '{"toolPermission":"always-proceed"}'], base)
         result["baseline"] = h.settle(timeout=90, answer=False)
         h.stop()
         trusted = folder(qa, "agy-trusted")
         settings = json.dumps({"toolPermission": "always-proceed", "trustedWorkspaces": [str(trusted)]})
-        h = Harness(qa, "agy", ["--mode", "accept-edits", "--settings", settings], trusted)
+        h = Harness(qa, "agy", ["--mode", "auto", "--settings", settings], trusted)
         result["with_settings"] = h.settle(timeout=90, answer=False)
         result["answers"] = store(h, token()) if result["with_settings"].startswith("idle") else False
         h.stop()
@@ -1766,7 +1766,7 @@ def lc12():
                 continue
             work = folder(qa, f"lc12-{name}")
             args = {"claude": claude_args(qa), "codex": ["--no-daemon", "--dangerously-bypass-approvals-and-sandbox"],
-                    "agy": ["--mode", "accept-edits", "--settings", json.dumps(
+                    "agy": ["--mode", "auto", "--settings", json.dumps(
                         {"toolPermission": "always-proceed", "trustedWorkspaces": [str(work)]})]}[name]
             h = Harness(qa, name, args, work)
             seen = result[name] = {"start": h.settle()}

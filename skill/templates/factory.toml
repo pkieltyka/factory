@@ -16,8 +16,10 @@
 
 # user = "peter"          # the first part of your worktree branches (peter/lead-dev); default: your system user
 #                         # name. A top-level key: it goes here, above [operator]. Leave it out of factory.toml.sample.
-# permissions = "guarded" # default "full": members never stop for approval, which assumes a safe machine.
-#                         # guarded keeps Claude Code and Codex behind their own guard. See Permissions in the factory skill's references/cmd_setup.md.
+# permissions = "guarded" # default "full" assumes a safe machine.
+#                         # guarded keeps the harness guard for Claude Code and Codex.
+#                         # For agy, guarded runs --mode auto with your saved agy permissions.
+#                         # Check your saved toolPermission if you need prompts. A saved always-proceed can still auto-approve.
 # worktree_dir = "../<repo>.worktrees"
 
 # quiet_grace = 120       # seconds before a quiet note (30 or more)

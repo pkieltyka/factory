@@ -6,7 +6,7 @@ Install [herdr-core](https://github.com/herdrdev/herdr-core) (`hc` 0.1.20 or new
 
 `hc` holds a message while you have an unsent draft in the pane it targets. Set `draft_wait = 600` or more in the `hc` config file named by `factory.py check`. Submit or clear unfinished drafts to let messages arrive. When the hold expires, `hc` can submit the draft together with the message.
 
-The default `full` permissions assume a safe machine such as a sandbox or VM. Choose `guarded` to keep the harness guard for Claude Code and Codex. [Member permissions](../skill/references/cmd_setup.md#permissions)
+The default `full` permissions assume a safe machine such as a sandbox or VM. `guarded` keeps the harness guard for Claude Code and Codex. For agy, `guarded` runs `--mode auto` with your saved agy permissions. Check your saved `toolPermission` if you need prompts. A saved `always-proceed` can still auto-approve. [Member permissions](../skill/references/cmd_setup.md#permissions)
 
 ## Install the skill
 

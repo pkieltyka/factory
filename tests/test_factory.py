@@ -1356,24 +1356,31 @@ class UpTests(unittest.TestCase):
         self.assertEqual(factory.agy_trusted(["--mode", "x"], "/w"),
                          ["--mode", "x", "--settings", '{"trustedWorkspaces":["/w"]}'])
 
-    def test_agy_model_variants_and_guarded_permissions(self):
-        cases = {"pm": ("gemini-4-neon", "low", "gemini-4-neon-low"),
-                 "reviewer": ("gemini-4-neon-low", None, "gemini-4-neon-low"),
-                 "designer": ("gemini-pro-orchestrator-neon", None, "gemini-pro-orchestrator-neon")}
-        members = {name: {"harness": "agy", "model": model, "permissions": "guarded",
-                          **({"thinking": level} if level else {})} for name, (model, level, _) in cases.items()}
+    def test_agy_model_variants_and_session_permissions(self):
+        cases = {"pm": ("gemini-4-neon", "low", "gemini-4-neon-low", "guarded"),
+                 "reviewer": ("gemini-4-neon-low", None, "gemini-4-neon-low", "guarded"),
+                 "designer": ("gemini-pro-orchestrator-neon", None, "gemini-pro-orchestrator-neon", "guarded"),
+                 "lead-dev": ("gemini-4-neon", "high", "gemini-4-neon-high", "full")}
+        members = {}
+        for name, (model, level, _, permission) in cases.items():
+            member = members[name] = {"harness": "agy", "model": model}
+            if level:
+                member["thinking"] = level
+            if permission == "guarded":
+                member["permissions"] = permission
         with Env(formation(members)) as e:
             launches = self.launches(e)
             with patch.dict(os.environ, e.env, clear=True):
                 cfg = factory.Config(e.repo)
                 dirs = {m["name"]: m["dir"] for m in factory.checked(cfg, [factory.plan(cfg, n) for n in cfg.members])}
-            for name, (_, _, wanted) in cases.items():
-                argv = launches[name][0]
-                self.assertEqual(argv[:5], ["--model", wanted, "--mode", "accept-edits", "--settings"])
-                # LC-7: the member's own folder is trusted for this launch only, in the session-only settings
-                self.assertEqual(json.loads(argv[5]), {"toolPermission": "always-proceed",
-                                                       "trustedWorkspaces": [str(dirs[name])]})
-                self.assertEqual(argv.count("--settings"), 1)
+            for name, (_, _, wanted, permission) in cases.items():
+                with self.subTest(name=name, permission=permission):
+                    argv = launches[name][0]
+                    self.assertEqual(argv[:-1], ["--model", wanted, "--mode", "auto", "--settings"])
+                    settings = {"trustedWorkspaces": [str(dirs[name])]}
+                    if permission == "full":
+                        settings["toolPermission"] = "always-proceed"
+                    self.assertEqual(json.loads(argv[-1]), settings)
             brief = e.run("brief").stdout
             self.assertIn("gemini-4-neon-low, low", brief)
             self.assertIn("gemini-pro-orchestrator-neon, default", brief)
@@ -16013,6 +16020,23 @@ class E2ELocalEvidenceTests(unittest.TestCase):
 
 
 class SkillTextTests(unittest.TestCase):
+    def test_agy_guarded_guidance_explains_saved_permissions(self):
+        root = factory.SKILL.parent
+        for name in ("README.md", "docs/getting-started.md", "skill/templates/factory.toml", "skill/harnesses.toml"):
+            with self.subTest(name=name):
+                lines = (root / name).read_text().replace("`", "").splitlines()
+                text = " ".join(line.lstrip("# ") for line in lines)
+                self.assertIn("guarded keeps the harness guard for Claude Code and Codex.", text)
+                self.assertIn("For agy, guarded runs --mode auto with your saved agy permissions.", text)
+                self.assertIn("Check your saved toolPermission if you need prompts.", text)
+                self.assertIn("A saved always-proceed can still auto-approve.", text)
+        setup = (factory.SKILL / "references/cmd_setup.md").read_text().split("\n## Permissions\n", 1)[1]
+        for text in ('`full` passes `--mode auto` with session-only `{"toolPermission":"always-proceed"}`',
+                     "`guarded` passes `--mode auto` and omits session `toolPermission`",
+                     "saved `toolPermission` and `allow`/`ask`/`deny` rules in force",
+                     "have them check their saved `toolPermission`", "A saved `always-proceed` can still auto-approve."):
+            self.assertIn(text, setup)
+
     def test_the_install_example_never_copies_into_an_existing_skill(self):
         """The documented copy works for a fresh destination and keeps an existing installation intact."""
         root = factory.SKILL.parent
@@ -16821,7 +16845,7 @@ class LiveFlags(unittest.TestCase):
         "omp": (["--help"], ["--model", "--thinking", "--append-system-prompt", "--resume", "--approval-mode",
                              "--config"]),
         "opencode": (["--help"], ["--standalone", "--session", "--auto", "models"]),
-        "agy": (["--help"], ["--model", "--mode", "accept-edits", "--settings", "--conversation", "models"]),
+        "agy": (["--help"], ["--model", "--mode", "(accept-edits, auto, plan)", "--settings", "--conversation", "models"]),
     }
 
     @unittest.skipUnless(shutil.which("agy"), "agy is not installed")

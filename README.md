@@ -57,7 +57,7 @@ From your project directory, run `rodeo --session first-factory` and start your 
 /factory up
 ```
 
-The default member permissions assume a safe machine such as a sandbox or VM. Choose `guarded` during setup to keep the harness guard for Claude Code and Codex.
+The default member permissions assume a safe machine such as a sandbox or VM. `guarded` keeps the harness guard for Claude Code and Codex. For agy, `guarded` runs `--mode auto` with your saved agy permissions. Check your saved `toolPermission` if you need prompts. A saved `always-proceed` can still auto-approve.
 
 [Getting started](docs/getting-started.md) · [The team and commands](docs/README.md) · [Design and implementation plan](specs/projects/factory/)
 
